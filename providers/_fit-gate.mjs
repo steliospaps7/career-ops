@@ -178,6 +178,49 @@ export function claudeJudge({ command = ['claude'], model, effort, killGraceMs =
   });
 }
 
+// ── Role tier 1 and the gate's queue order (ticket 201) ─────────────
+//
+// On 7 December 2026 Stelios found founder's associate seats the scan had seen
+// and lost: Voy's Founder's Associate - CEO Office was filed REVIEW because the
+// 30-minute budget ran out before its turn, and a ranking then ticked it. The
+// gate's queue is now ordered: rows a past run left on the budget or the row
+// ceiling first, then role tier 1 titles, then the rest, each in arrival order.
+
+/**
+ * Role tier 1 by title: founder's associate, founder's office, CEO office,
+ * chief of staff, or right hand to a founder (`General Role Criteria v1.md`,
+ * "The three tiers, 7 December 2026"). Founder-close business operations seats
+ * carry no such title; the gate's `role tier 1:` reason catches them instead.
+ */
+export const ROLE_TIER_1_TITLE_RE = /\bfounders?['’`]?s?\s*associate|\bfounders?['’`]?s?\s+office|\bceo['’`]?s?\s+office|\boffice of the (?:ceo|founders?)\b|\bchief of staff\b|\bright[- ]hand\b|\bassociate to the (?:ceo|founders?)\b/i;
+
+const ROLE_TIER_1_REASON_RE = /^\s*\(?\s*role tier 1\s*:/i;
+
+/** True for a role tier 1 seat: its title, or a fit reason that opens with `role tier 1:`. */
+export function isRoleTier1(title, fitReason = '') {
+  return ROLE_TIER_1_TITLE_RE.test(String(title ?? '')) || ROLE_TIER_1_REASON_RE.test(String(fitReason ?? ''));
+}
+
+/**
+ * A REVIEW the gate filed without reading the row: the run's time budget or
+ * its row ceiling. Matches the outcome's reason or the `fit:` value on a line.
+ */
+export const FIT_CEILING_REASON_RE = /time budget spent \(\d+ min per run\)|row ceiling reached \(\d+ per run\)/;
+
+/**
+ * Slots under the row ceiling only carried-over and role tier 1 rows may take:
+ * a tenth of the ceiling, rounded down (10 of the default 100).
+ */
+export function fitTier1Reserve(maxRows) {
+  return Math.floor(Math.max(0, Math.floor(Number(maxRows) || 0)) / 10);
+}
+
+/** Queue order: 0 a row carried over from a past run's ceiling, 1 role tier 1, 2 the rest. */
+export function fitQueuePriority(row) {
+  if (row?.carryOver === true) return 0;
+  return isRoleTier1(row?.title) ? 1 : 2;
+}
+
 /** One line of text: no newlines, no runs of spaces. */
 function oneLine(text) {
   return String(text ?? '').replace(/\s+/g, ' ').trim();
@@ -282,19 +325,25 @@ export function createFitGate({ settings, rules, rulesError = '', judge, canonic
   let firstCallAt = null;
   let reserved = 0;
   let active = 0;
+  // Waiters sorted by fitQueuePriority, arrival order within a priority, so a
+  // role tier 1 row found late in the sweep is still judged before the budget
+  // runs out on the rest (ticket 201).
   const waiters = [];
 
-  const acquire = () => new Promise((resolve) => {
+  const acquire = (priority = 2) => new Promise((resolve) => {
     if (active < FIT_GATE_CONCURRENCY) {
       active++;
       resolve();
     } else {
-      waiters.push(resolve);
+      const at = waiters.findIndex((w) => w.priority > priority);
+      const waiter = { priority, resolve };
+      if (at === -1) waiters.push(waiter);
+      else waiters.splice(at, 0, waiter);
     }
   });
   const release = () => {
     const next = waiters.shift();
-    if (next) next();
+    if (next) next.resolve();
     else active--;
   };
 
@@ -316,7 +365,7 @@ export function createFitGate({ settings, rules, rulesError = '', judge, canonic
   /**
    * One row. Never throws: every failure comes back as REVIEW.
    *
-   * @param {{company: string, title: string, advert: string, readStatus?: string|null, titleRoute?: string}} row
+   * @param {{company: string, title: string, advert: string, readStatus?: string|null, titleRoute?: string, carryOver?: boolean}} row
    */
   async function assess(row) {
     // A repeat of the gate's own cut, before anything that could spend a call.
@@ -343,11 +392,18 @@ export function createFitGate({ settings, rules, rulesError = '', judge, canonic
     // A slot under the row ceiling is taken before waiting for the limiter, so
     // rows waiting in parallel cannot overshoot it, and given back if the row is
     // refused on the budget, so a budget refusal never reads as the row ceiling.
-    if (reserved >= settings.maxRows) {
+    //
+    // The last slots under the ceiling are held back for carried-over and role
+    // tier 1 rows (ticket 201): the ceiling is checked on arrival, so without
+    // the reserve a founder's associate seat found late in the sweep would be
+    // refused after the other rows took every slot.
+    const priority = fitQueuePriority(row);
+    const limit = priority <= 1 ? settings.maxRows : settings.maxRows - fitTier1Reserve(settings.maxRows);
+    if (reserved >= limit) {
       return record(row, review(`row ceiling reached (${settings.maxRows} per run)`, { ceiling: true }));
     }
     reserved++;
-    await acquire();
+    await acquire(priority);
     try {
       if (firstCallAt == null) firstCallAt = now();
       // Built once, so the retry visibly asks the same question as the first call.

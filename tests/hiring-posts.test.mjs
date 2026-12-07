@@ -142,8 +142,21 @@ async function suite() {
       eq('six daily phrasings, each with a place', cfg.daily.queries.length, 6);
       ok('every phrasing names London or UK', cfg.daily.queries.every(q => /London|UK/.test(q)));
       eq('six calls a day at most', cfg.daily.maxCalls, 6);
-      eq('ten calls a week at most', cfg.weekly.maxCalls, 10);
-      ok('Grace Gong and 15 to 20 more accounts', cfg.weekly.accounts[0].profile === 'gracegong' && cfg.weekly.accounts.length >= 16 && cfg.weekly.accounts.length <= 21);
+      eq('the config\'s 18 calls a week stand, not clipped to 10 (ticket 201)', cfg.weekly.maxCalls, 18);
+      const weeklyFrom = (line) => {
+        const d = mkdtempSync(join(tmpdir(), 'co-hp-cap-'));
+        const f = join(d, 'hiring-posts.yml');
+        writeFileSync(f, `daily:\n  queries: ["hiring London"]\nweekly:\n${line}  accounts: []\n`);
+        const max = loadHiringPostsConfig(f).weekly.maxCalls;
+        rmSync(d, { recursive: true, force: true });
+        return max;
+      };
+      eq('weekly max_calls above the ceiling is held at 25', weeklyFrom('  max_calls: 40\n'), 25);
+      eq('weekly max_calls unset means 10', weeklyFrom(''), 10);
+      eq('weekly max_calls 0 switches the weekly calls off', weeklyFrom('  max_calls: 0\n'), 0);
+      // The list grows by ticket (36 after PR #43), so the test reads it rather than pinning a count.
+      ok('Grace Gong first, and at least 15 more accounts', cfg.weekly.accounts[0].profile === 'gracegong' && cfg.weekly.accounts.length >= 16);
+      eq('no account is listed twice', new Set(cfg.weekly.accounts.map(a => a.profile)).size, cfg.weekly.accounts.length);
       ok('each account says why', cfg.weekly.accounts.every(a => typeof a.why === 'string' && a.why.length > 10));
     }
 
@@ -209,30 +222,47 @@ async function suite() {
       };
       const f1 = fakeFetch({ [cfg.weekly.accounts[0].query]: GRACE });
       const { out } = await run('2026-12-07T09:00:00Z', f1);
-      eq('ten list-account calls on a Monday', f1.calls.length, 10);
+      eq('the config\'s weekly calls on a Monday', f1.calls.length, cfg.weekly.maxCalls);
       eq('Grace Gong first', f1.calls[0].query, cfg.weekly.accounts[0].query);
       const news = out.lines.filter(l => l.startsWith('NEW COMPANY | '));
       ok('a company portals.yml does not track is a NEW COMPANY line', news.some(l => l.startsWith('NEW COMPANY | Nscale | Grace Gong | https://www.linkedin.com/posts/gracegong_')));
       ok('a tracked one is not', !news.some(l => / \| (ElevenLabs|Fractile|Metaview|Lovable) \| /.test(l)));
       eq('each company once, across both of her lists', news.length, new Set(news.map(l => l.split(' | ')[1])).size);
       eq('nothing goes into the pipeline', out.jobs.length, 0);
-      ok('the summary counts the Monday', out.lines.some(l => /List accounts:\s+10 search\(es\)/.test(l)));
+      ok('the summary counts the Monday', out.lines.some(l => new RegExp(`List accounts:\\s+${cfg.weekly.maxCalls} search\\(es\\)`).test(l)));
       const f2 = fakeFetch({});
       eq('a second run that Monday spends nothing', (await run('2026-12-07T17:00:00Z', f2)).plan.run, false);
       // Next Monday: the six unsearched accounts go first, then the oldest.
       const f3 = fakeFetch({ [cfg.weekly.accounts[0].query]: GRACE });
       const week2 = await run('2026-12-14T09:00:00Z', f3);
-      eq('the accounts take turns: the unsearched ones first', f3.calls[0].query, cfg.weekly.accounts[10].query);
+      eq('the accounts take turns: the unsearched ones first', f3.calls[0].query, cfg.weekly.accounts[cfg.weekly.maxCalls].query);
       eq('a company already reported is not reported again', week2.out.lines.filter(l => l.startsWith('NEW COMPANY')).length, 0);
-      // Four weeks with nothing new: the account is dropped.
+      // drop_after_days with nothing new: the account is dropped at its first
+      // search on or after that day. The window and the turn length come from
+      // config/hiring-posts.yml (56 days and 18 a week since PR #43), so the
+      // Mondays are walked until it happens rather than pinned to one date.
       const state = readState(statePath);
       const second = cfg.weekly.accounts[1].profile;
       ok('an account searched with nothing new has no new-company date', state.accounts[second] && !state.accounts[second].lastNewCompany);
-      const f4 = fakeFetch({});
-      const week5 = await run('2027-01-04T09:00:00Z', f4);
-      ok('after four weeks with no new company it is dropped', week5.out.lines.some(l => l.startsWith(`DROPPED ACCOUNT | ${cfg.weekly.accounts[1].name} | no new company since 2026-12-07`)));
-      eq('and is not searched again', pickAccounts(cfg.weekly.accounts, readState(statePath), 20).some(a => a.profile === second), false);
-      ok('Grace Gong, who named new companies on 7 December, is kept until 4 January', !week5.out.lines.some(l => l.startsWith('DROPPED ACCOUNT | Grace Gong')) || readState(statePath).accounts.gracegong.lastNewCompany === '2026-12-07');
+      const ageOn = (iso) => Math.round((Date.parse(`${iso}T12:00:00Z`) - Date.parse('2026-12-07T12:00:00Z')) / 86_400_000);
+      const drops = new Map();
+      for (let week = 2; week <= 30 && !drops.has(second); week++) {
+        const monday = new Date(Date.parse('2026-12-07T09:00:00Z') + week * 7 * 86_400_000).toISOString().slice(0, 10);
+        const out = (await run(`${monday}T09:00:00Z`, fakeFetch({}))).out;
+        for (const l of out?.lines || []) {
+          const m = l.match(/^DROPPED ACCOUNT \| (.+?) \| no new company since (\d{4}-\d{2}-\d{2})$/);
+          if (m) {
+            const acc = cfg.weekly.accounts.find(a => a.name === m[1]);
+            if (acc && !drops.has(acc.profile)) drops.set(acc.profile, { on: monday, since: m[2] });
+          }
+        }
+      }
+      const dropSecond = drops.get(second);
+      ok(`after ${cfg.weekly.dropAfterDays} days with no new company it is dropped`, dropSecond && dropSecond.since === '2026-12-07' && ageOn(dropSecond.on) >= cfg.weekly.dropAfterDays);
+      ok('at its first search on or after that day, not weeks later', dropSecond && ageOn(dropSecond.on) < cfg.weekly.dropAfterDays + 7 * Math.ceil(cfg.weekly.accounts.length / Math.max(1, cfg.weekly.maxCalls)));
+      eq('and is not searched again', pickAccounts(cfg.weekly.accounts, readState(statePath), cfg.weekly.accounts.length).some(a => a.profile === second), false);
+      const graceDrop = drops.get('gracegong');
+      ok(`Grace Gong, who named new companies on 7 December, is kept for at least ${cfg.weekly.dropAfterDays} days`, !graceDrop || ageOn(graceDrop.on) >= cfg.weekly.dropAfterDays);
     }
 
     // ── End to end: the scan with no key ───────────────────────────────
