@@ -671,6 +671,34 @@ export function buildWttjAdvertCheck(locationFilter) {
 // TIER1_POSTING_AGE_DAYS, and is never shorter than the general limit.
 export const TIER1_POSTING_AGE_DAYS = 180;
 
+/**
+ * The summary lines for the role tier 1 rows that only the tier 1 age limit
+ * kept and that reached the queue (`offer.tier1AgeKept`). A seat already
+ * queued on an earlier run is a duplicate, never queued, so it is not listed
+ * again. Nothing when there are none.
+ */
+export function formatTier1AgeKept(offers, tier1AgeDays = TIER1_POSTING_AGE_DAYS) {
+  const kept = (offers || []).filter((o) => o && o.tier1AgeKept);
+  if (kept.length === 0) return [];
+  const day = (ms) => (typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 10) : '?');
+  return [
+    `Tier 1 age limit:      ${kept.length} role tier 1 rows older than max_posting_age_days queued under the tier 1 limit (${tier1AgeDays} days)`,
+    ...kept.map((o) => `AGE TIER1 | ${o.company || '?'} | ${o.title || '?'} | posted ${day(o.postedAt)}`),
+  ];
+}
+
+/**
+ * The oldest posting the age filter can keep, in days: the general limit, or
+ * the tier 1 limit when that is longer. What the early-stop hint must reach
+ * back to. Absent or invalid general limit: no limit (returned as given).
+ */
+export function postingAgeFloorDays(maxAgeDays, tier1MaxAgeDays = TIER1_POSTING_AGE_DAYS) {
+  const max = Number(maxAgeDays);
+  if (!Number.isInteger(max) || max <= 0) return maxAgeDays;
+  const t1 = Number(tier1MaxAgeDays);
+  return Math.max(max, Number.isInteger(t1) && t1 > 0 ? t1 : TIER1_POSTING_AGE_DAYS);
+}
+
 export function buildPostingAgeFilter(maxAgeDays, now = Date.now(), { tier1MaxAgeDays = TIER1_POSTING_AGE_DAYS } = {}) {
   const max = Number(maxAgeDays);
   if (!Number.isInteger(max) || max <= 0) return () => true;
@@ -3719,8 +3747,13 @@ export function extractFitValue(line) {
 /** A line's `| packed: …` segment: the packs Builder's mark that the seat reached a packs page. */
 const PACKED_SEGMENT_RE = /\|\s*packed:\s*\S/i;
 
-/** The `skipped (…)` reasons that may never close a role tier 1 PASS or REVIEW row. */
-export const TIER1_BAD_CLOSE_RE = /outside the top (?:ten|10)|\btop (?:ten|10)\b|ranked for stelios|\bstale\b|time budget spent|row ceiling reached/i;
+/**
+ * The `skipped (…)` reasons that may never close a role tier 1 PASS or REVIEW
+ * row, in the forms the ticks are written: `outside the top ten: …`, `ranked
+ * for Stelios by …`, `stale: first seen …`, and the gate's two ceilings. A
+ * reason that merely mentions the word "stale" or "top ten" is not one.
+ */
+export const TIER1_BAD_CLOSE_RE = /outside the top (?:ten|10)\b|ranked for stelios\b|(?:^|;\s*)stale:|time budget spent \(|row ceiling reached \(/i;
 
 /** Whether a tick reason may close a role tier 1 PASS or REVIEW row. */
 export function tier1CloseAllowed(reason) {
@@ -3728,11 +3761,31 @@ export function tier1CloseAllowed(reason) {
 }
 
 /**
- * Open queue lines the gate filed on its time budget or row ceiling, in file
- * order, each with what the gate needs to judge it now.
+ * Open queue lines the gate filed on its time budget or row ceiling, each with
+ * what the gate needs to judge it now.
+ *
+ * - `entries`: the rows to judge this run, role tier 1 first, then oldest
+ *   (file order), at most `maxRows / 2` of them, so a backlog never takes
+ *   every slot from the new rows.
+ * - `duplicates`: rows the tracker already holds (posting URL, or company and
+ *   title). They are moved to Processed as duplicates, never judged.
+ * - `waiting`: how many rows the cap left for a later run, untouched.
+ *
+ * The advert's stored status decides what the gate is told: a stored `read`
+ * advert is judged; an unread stub, or no stored advert at all, goes to the
+ * gate as unread and comes back "advert not read", a REVIEW for a person and
+ * not another wait on the budget.
+ *
+ * @returns {{entries: object[], duplicates: Array<{entry: object, match: object}>, waiting: number}}
  */
-export function collectFitCarryOver(pipelineText) {
-  const entries = [];
+export function collectFitCarryOver(pipelineText, {
+  storedStatus = (relPath) => advertStatusAt(relPath, { jdsDir: JDS_DIR }),
+  trackerIndex = null,
+  canonicalize = defaultCompanyNormalizer,
+  maxRows = Infinity,
+} = {}) {
+  const found = [];
+  const duplicates = [];
   String(pipelineText ?? '').split('\n').forEach((line, index) => {
     if (!/^- \[ \]\s/.test(line)) return;
     const fit = extractFitValue(line);
@@ -3740,7 +3793,8 @@ export function collectFitCarryOver(pipelineText) {
     const identity = pipelineLineIdentity(line);
     if (!identity || !identity.company || !identity.title) return;
     const jdPath = extractJdSegment(line) || identity.localPath || '';
-    entries.push({
+    const status = jdPath ? storedStatus(jdPath) : null;
+    const entry = {
       line,
       lineNumber: index + 1,
       company: identity.company,
@@ -3749,27 +3803,35 @@ export function collectFitCarryOver(pipelineText) {
       url: identity.url,
       note: identity.note,
       job: {
+        url: identity.url,
         company: identity.company,
         title: identity.title,
         location: identity.location,
         description: '',
-        jdPath,
-        // No stored advert: the gate answers "advert not read", which is a
-        // REVIEW for a person, not another wait on the budget.
-        readStatus: jdPath ? null : 'unread',
+        jdPath: status === 'read' ? jdPath : '',
+        readStatus: status === 'read' ? 'read' : (status || 'unread'),
         carryOver: true,
       },
-    });
+    };
+    const match = matchTrackerDuplicate({ url: identity.url, company: identity.company, title: identity.title }, trackerIndex, canonicalize);
+    if (match) duplicates.push({ entry, match });
+    else found.push(entry);
   });
-  return entries;
+  const ordered = found
+    .map((entry, i) => ({ entry, i, tier1: isRoleTier1(entry.title) }))
+    .sort((a, b) => (Number(b.tier1) - Number(a.tier1)) || a.i - b.i)
+    .map((x) => x.entry);
+  const cap = Number.isFinite(maxRows) ? Math.max(0, Math.floor(maxRows / 2)) : ordered.length;
+  return { entries: ordered.slice(0, cap), duplicates, waiting: Math.max(0, ordered.length - cap) };
 }
 
 /**
  * The line a carried-over row becomes once the gate has judged it.
  *
  * - The budget or the ceiling again: unchanged, still open, first next run.
- * - SKIP that leaves the Inbox: ticked in place with the gate's usual
- *   `skipped (fit: …, <date>)` tail, so the repeat check reads it.
+ * - SKIP that leaves the Inbox: the ticked line, with the gate's usual
+ *   `skipped (fit: …, <date>)` tail, for the caller to move to Processed and
+ *   record in scan-history as `skipped_fit`, the same as the sweep's SKIP.
  * - Anything else: the new `fit:` value, and the route the sweep would give a
  *   new row with that verdict (`routing` from routeDetail; kept when absent).
  *
@@ -3788,28 +3850,55 @@ export function applyFitCarryVerdict(entry, fit, { routing = null, date = localT
 
 /**
  * Replace whole lines of the queue under the pipeline lock: each `from` line
- * found is swapped for its `to`. A line somebody changed in the meantime is not
- * found and is left alone; its `from` comes back in `missing`.
+ * found is swapped for its `to`. With `processed` set instead, the line is
+ * taken out of Pending and `processed` is added to the end of the Processed
+ * block in the same write, so a moved row is never lost between two writes. A
+ * line somebody changed in the meantime is not found and is left alone; its
+ * `from` comes back in `missing`.
  *
- * @param {Array<{from: string, to: string}>} replacements
- * @returns {Promise<{changed: number, missing: string[]}>}
+ * @param {Array<{from: string, to?: string, processed?: string}>} replacements
+ * @returns {Promise<{changed: number, moved: number, missing: string[]}>}
  */
 export async function replacePipelineLines(replacements, { pipelinePath = PIPELINE_PATH } = {}) {
-  const result = { changed: 0, missing: [] };
-  const todo = (replacements || []).filter((r) => r && r.from !== r.to);
+  const result = { changed: 0, moved: 0, missing: [] };
+  const todo = (replacements || []).filter((r) => r && (r.processed != null || r.from !== r.to));
   if (todo.length === 0 || !existsSync(pipelinePath)) return result;
   await withPipelineLock(pipelinePath, async () => {
-    const lines = readFileSync(pipelinePath, 'utf-8').split('\n');
-    for (const { from, to } of todo) {
-      const at = lines.indexOf(from);
+    let lines = readFileSync(pipelinePath, 'utf-8').split('\n');
+    const removed = new Set();
+    const movedOut = [];
+    for (const { from, to, processed } of todo) {
+      const at = lines.findIndex((l, i) => l === from && !removed.has(i));
       if (at === -1) {
         result.missing.push(from);
         continue;
       }
-      lines[at] = to;
-      result.changed++;
+      if (processed != null) {
+        removed.add(at);
+        movedOut.push(String(processed));
+        result.moved++;
+      } else {
+        lines[at] = to;
+        result.changed++;
+      }
     }
-    if (result.changed > 0) atomicWriteFile(pipelinePath, lines.join('\n'));
+    lines = lines.filter((_, i) => !removed.has(i));
+    if (movedOut.length > 0) {
+      const procIdx = lines.findIndex((l) => PROCESSED_MARKERS.some((m) => l.trim() === m));
+      if (procIdx === -1) {
+        while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop();
+        lines.push('', '## Processed', '', ...movedOut, '');
+      } else {
+        let insertAt = lines.length;
+        for (let i = procIdx + 1; i < lines.length; i++) {
+          if (lines[i].startsWith('## ')) { insertAt = i; break; }
+        }
+        while (insertAt > procIdx + 1 && lines[insertAt - 1].trim() === '') insertAt--;
+        const lead = insertAt === procIdx + 1 ? [''] : [];
+        lines.splice(insertAt, 0, ...lead, ...movedOut);
+      }
+    }
+    if (result.changed > 0 || result.moved > 0) atomicWriteFile(pipelinePath, lines.join('\n'));
   });
   return result;
 }
@@ -3819,10 +3908,12 @@ export function formatFitCarrySummary(outcomes) {
   if (!Array.isArray(outcomes) || outcomes.length === 0) return [];
   const count = (kind) => outcomes.filter((o) => o.kind === kind).length;
   const lines = [
-    `Fit carry-over:        ${outcomes.length} rows left on an earlier run's budget or row ceiling, judged first: PASS ${count('PASS')}, SKIP ${count('SKIP') + count('skipped')} (ticked ${count('skipped')}), REVIEW ${count('REVIEW')}, still waiting ${count('waiting')}`,
+    `Fit carry-over:        ${outcomes.length} rows left on an earlier run's budget or row ceiling, judged first: PASS ${count('PASS')}, SKIP ${count('SKIP') + count('skipped')} (to Processed ${count('skipped')}), REVIEW ${count('REVIEW')}, still waiting ${count('waiting')}, tracker duplicates ${count('duplicate')}`,
   ];
   for (const o of outcomes) {
-    const verdict = o.kind === 'waiting' ? 'still waiting on the budget' : o.kind === 'skipped' ? 'SKIP, ticked' : o.kind;
+    const verdict = o.kind === 'waiting' ? 'still waiting on the budget'
+      : o.kind === 'skipped' ? 'SKIP, moved to Processed'
+        : o.kind === 'duplicate' ? `duplicate of tracker row ${o.row}, moved to Processed` : o.kind;
     lines.push(`FIT CARRY | ${o.company || '?'} | ${o.title || '?'} | line ${o.lineNumber} | ${verdict}`);
   }
   return lines;
@@ -3858,7 +3949,7 @@ export function collectTier1Open(pipelineText, { trackerIndex = null, canonicali
 /**
  * Ticked role tier 1 PASS and REVIEW rows whose tick reason is a ranking, a
  * "top ten" cut, a stale cut or the budget, dated within `windowDays` of
- * `today` (a tick with no date is listed too).
+ * `today`. A tick with no date is not listed.
  */
 export function collectTier1WronglyClosed(pipelineText, { today = localToday(), windowDays = 30 } = {}) {
   const rows = [];
@@ -3869,9 +3960,11 @@ export function collectTier1WronglyClosed(pipelineText, { today = localToday(), 
     if (!reason || tier1CloseAllowed(reason)) return;
     const row = tier1Row(line, index);
     if (!row) return;
+    // Only a dated tick inside the window: an undated one cannot be placed in
+    // time and would be listed on every run for ever.
     const dates = reason.match(/\d{4}-\d{2}-\d{2}/g) || [];
     const lastMs = dates.length > 0 ? Date.parse(`${dates[dates.length - 1]}T00:00:00Z`) : NaN;
-    if (Number.isFinite(lastMs) && Number.isFinite(todayMs) && todayMs - lastMs > windowDays * 86_400_000) return;
+    if (!Number.isFinite(lastMs) || !Number.isFinite(todayMs) || todayMs - lastMs > windowDays * 86_400_000) return;
     rows.push({ ...row, reason });
   });
   return rows;
@@ -5214,18 +5307,18 @@ async function main() {
 
   const locationFilter = buildLocationFilter(config.location_filter);
   const wttjAdvertCheck = buildWttjAdvertCheck(config.location_filter);
-  const postingAgeFilter = buildPostingAgeFilter(config.max_posting_age_days, Date.now(), {
-    tier1MaxAgeDays: config.max_posting_age_days_tier1 ?? TIER1_POSTING_AGE_DAYS,
-  });
+  const tier1AgeDays = config.max_posting_age_days_tier1 ?? TIER1_POSTING_AGE_DAYS;
+  const postingAgeFilter = buildPostingAgeFilter(config.max_posting_age_days, Date.now(), { tier1MaxAgeDays: tier1AgeDays });
+  // The general limit alone, to mark the role tier 1 rows only the longer tier
+  // 1 limit kept (ticket 201); the summary lists the ones that reach the queue.
   const plainAgeFilter = buildPostingAgeFilter(config.max_posting_age_days);
-  // Role tier 1 rows the general age cut would have dropped, kept by the longer
-  // tier 1 limit (ticket 201): one summary line each, so the run reader sees them.
-  const tier1AgeKept = [];
   const postedDateFilter = buildPostedDateFilter(effectiveAfter, postedBefore);
 
   // Same bound the filter above uses, widened by max_posting_age_days when set.
-  // Derived by the same helper so the hint and the filter cannot disagree.
-  const earlyStopSinceMs = resolveEarlyStopMs(effectiveAfter, config.max_posting_age_days);
+  // Derived by the same helper so the hint and the filter cannot disagree. The
+  // age it widens by is the tier 1 limit when that is longer (ticket 201), or a
+  // provider would stop paging before the older tier 1 postings the filter keeps.
+  const earlyStopSinceMs = resolveEarlyStopMs(effectiveAfter, postingAgeFloorDays(config.max_posting_age_days, tier1AgeDays));
   const salaryFilter = buildSalaryFilter(config.salary_filter);
   const trustValidator = buildTrustValidator(config.trust_filter);
   const contentFilter = buildContentFilter(config.content_filter);
@@ -5430,10 +5523,18 @@ async function main() {
   // Rows an earlier run filed REVIEW on its budget or row ceiling (ticket
   // 201). Queued now, before the sweep adds a single new row, so they are
   // judged first; their lines are rewritten after the sweep.
-  const fitCarry = fitGate ? collectFitCarryOver(readIfExists(PIPELINE_PATH)) : [];
-  const fitCarryJudged = fitCarry.map((entry) => assessFit(entry.job, fitGate).then((fit) => ({ entry, fit })));
-  if (fitCarry.length > 0) {
-    console.log(`Fit carry-over: ${fitCarry.length} rows left on an earlier run's budget or row ceiling, judged first`);
+  // A row the tracker already holds is moved to Processed as a duplicate and
+  // never judged; at most half the row ceiling is carried, role tier 1 first.
+  const fitCarry = fitGate
+    ? collectFitCarryOver(readIfExists(PIPELINE_PATH), {
+      trackerIndex: loadTrackerDedupIndex({ canonicalize: canonicalizeCompany }),
+      canonicalize: canonicalizeCompany,
+      maxRows: fitSettings.maxRows,
+    })
+    : { entries: [], duplicates: [], waiting: 0 };
+  const fitCarryJudged = fitCarry.entries.map((entry) => assessFit(entry.job, fitGate).then((fit) => ({ entry, fit })));
+  if (fitCarry.entries.length > 0 || fitCarry.waiting > 0) {
+    console.log(`Fit carry-over: ${fitCarry.entries.length} rows left on an earlier run's budget or row ceiling, judged first${fitCarry.waiting > 0 ? `; ${fitCarry.waiting} more wait for a later run (at most half the row ceiling a run)` : ''}`);
   }
   let totalFilteredFit = 0;
   const fitSkippedOffers = [];
@@ -5602,9 +5703,9 @@ async function main() {
           sourceLedger.drop(company.name, 'age');
           continue;
         }
-        if (!plainAgeFilter(job.postedAt)) {
-          tier1AgeKept.push({ company: job.company || company.name || '', title: job.title || '', postedAt: job.postedAt });
-        }
+        // Kept only by the tier 1 age limit: marked here, listed in the summary
+        // only if it survives every later filter and the dedup into the queue.
+        if (!plainAgeFilter(job.postedAt)) job.tier1AgeKept = true;
         if (!postedDateFilter(job.postedAt)) {
           totalFilteredPostedDate++;
           sourceLedger.drop(company.name, 'postedDate');
@@ -5969,19 +6070,36 @@ async function main() {
 
   // The carried-over rows' verdicts (ticket 201), written onto their own lines.
   const fitCarryOutcomes = [];
-  if (fitCarryJudged.length > 0) {
+  if (fitCarryJudged.length > 0 || fitCarry.duplicates.length > 0) {
     const replacements = [];
+    const carrySkipped = [];
+    for (const { entry, match } of fitCarry.duplicates) {
+      fitCarryOutcomes.push({ kind: 'duplicate', company: entry.company, title: entry.title, lineNumber: entry.lineNumber, row: match.row });
+      replacements.push({ from: entry.line, processed: markPipelineLineProcessed(entry.line, formatTrackerDuplicateReason(match)) });
+    }
     for (const { entry, fit } of await Promise.all(fitCarryJudged)) {
-      const routing = routeDetail(entry.company, tiersTable, entry.note, entry.job.readStatus ?? 'read');
+      // The same readStatus the sweep routes on, so a carried row and a new one
+      // with the same advert get the same route.
+      const routing = routeDetail(entry.company, tiersTable, entry.note, entry.job.readStatus ?? null);
       const applied = applyFitCarryVerdict(entry, fit, { routing, date });
       fitCarryOutcomes.push({ kind: applied.kind, company: entry.company, title: entry.title, lineNumber: entry.lineNumber });
-      replacements.push({ from: entry.line, to: applied.line });
+      if (applied.kind === 'skipped') {
+        // Moved to Processed and recorded as skipped_fit, as the sweep's SKIP is.
+        replacements.push({ from: entry.line, processed: applied.line });
+        if (/^https?:\/\//i.test(entry.url || '')) {
+          carrySkipped.push({ url: entry.url, source: 'fit-carry-over', title: entry.title, company: entry.company, location: entry.location || '' });
+        }
+      } else {
+        replacements.push({ from: entry.line, to: applied.line });
+      }
     }
     if (!dryRun) {
       const written = await replacePipelineLines(replacements);
       for (const from of written.missing) {
         console.log(`WARNING: fit carry-over line changed during the run, left as it was: ${from.slice(0, 160)}`);
       }
+      const recorded = carrySkipped.filter((o) => !written.missing.some((m) => m.includes(o.url)));
+      if (recorded.length > 0) await appendToScanHistory(recorded, date, 'skipped_fit');
     }
   }
 
@@ -6061,12 +6179,7 @@ async function main() {
   if (config.max_posting_age_days != null || totalFilteredPostingAge > 0) {
     console.log(`Filtered by age:       ${totalFilteredPostingAge} removed`);
   }
-  if (tier1AgeKept.length > 0) {
-    console.log(`Tier 1 age limit:      ${tier1AgeKept.length} role tier 1 rows older than max_posting_age_days passed the age cut (limit ${config.max_posting_age_days_tier1 ?? TIER1_POSTING_AGE_DAYS} days)`);
-    for (const r of tier1AgeKept) {
-      console.log(`AGE TIER1 | ${r.company || '?'} | ${r.title || '?'} | posted ${new Date(r.postedAt).toISOString().slice(0, 10)}`);
-    }
-  }
+  for (const line of formatTier1AgeKept(verifiedOffers, tier1AgeDays)) console.log(line);
   // effectiveAfter, not postedAfter — --since sets a lower bound too, and a
   // scan that filtered by date should say so regardless of which flag set it.
   if (effectiveAfter || postedBefore) {

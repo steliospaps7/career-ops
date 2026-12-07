@@ -684,19 +684,29 @@ process.stdin.on('data', (d) => { input += d; }).on('end', () => {
   try {
     const carried = "- [ ] https://boards.example.com/old/1 | Voy | Founder's Associate - CEO Office | London | jd: local:jds/carried-voy.md | route: review | fit: REVIEW (time budget spent (30 min per run)) | note: local:jds/carried-voy.md";
     const waitingNoAdvert = '- [ ] https://boards.example.com/old/2 | Beta | Growth Manager | London | route: review | fit: REVIEW (row ceiling reached (100 per run))';
+    const carriedSkip = '- [ ] https://boards.example.com/old/3 | Cut Ltd | Care Operations Manager | London | jd: local:jds/carried-cut.md | route: review | fit: REVIEW (time budget spent (30 min per run))';
+    const carriedTracked = '- [ ] https://boards.example.com/old/4 | Tracked Ltd | Ops Manager | London | route: review | fit: REVIEW (time budget spent (30 min per run))';
     const lane = makeLane(GATE_ON(true), {
       board: BOARD.slice(0, 1),
-      pipeline: `# Pipeline\n\n## Pending\n\n${carried}\n${waitingNoAdvert}\n\n## Processed\n`,
+      pipeline: `# Pipeline\n\n## Pending\n\n${carried}\n${waitingNoAdvert}\n${carriedSkip}\n${carriedTracked}\n\n## Processed\n`,
     });
     writeFileSync(join(lane.dir, 'jds', 'carried-voy.md'), '---\nstatus: read\n---\n# Voy\n\nPASSME CARRIED. You will own the discovery and delivery of the squad.\n');
+    writeFileSync(join(lane.dir, 'jds', 'carried-cut.md'), '---\nstatus: read\n---\n# Cut\n\nSKIPME. You will run our outsourced contact centre teams every day.\n');
+    writeFileSync(join(lane.dir, 'data', 'applications.md'), '# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|------|-------|--------|-----|--------|-------|\n| 12 | 2026-11-01 | Tracked Ltd | Ops Manager | 3.0/5 | Evaluated | ❌ | - | seen |\n');
     const out = scan(lane);
     const pipeline = readIf(join(lane.dir, 'data', 'pipeline.md'));
+    const [pendingPart, processedPart] = pipeline.split('## Processed');
+    ok('a carried SKIP leaves Pending for Processed, ticked with the gate\'s tail (review fix 5)',
+      !pendingPart.includes('Cut Ltd') && /- \[x\] https:\/\/boards\.example\.com\/old\/3 \| Cut Ltd .*\| skipped \(fit: the seat runs outsourced contact centres, \d{4}-\d{2}-\d{2}\)/.test(processedPart));
+    ok('and is recorded in scan-history as skipped_fit', /https:\/\/boards\.example\.com\/old\/3\t\d{4}-\d{2}-\d{2}\t[^\t]*\tCare Operations Manager\tCut Ltd\tskipped_fit/.test(readIf(join(lane.dir, 'data', 'scan-history.tsv'))));
+    ok('a carried row the tracker holds is moved to Processed as a duplicate, never judged (review fix 9)',
+      !pendingPart.includes('Tracked Ltd') && /old\/4 \| Tracked Ltd .*\| skipped \(duplicate: tracker row 12, Tracked Ltd Ops Manager\)/.test(processedPart));
     ok('the carried budget REVIEW gets a real verdict on its own line, route restored',
       pipeline.includes("- [ ] https://boards.example.com/old/1 | Voy | Founder's Associate - CEO Office | London | jd: local:jds/carried-voy.md | route: standard | fit: PASS | note: local:jds/carried-voy.md"));
     ok('a carried row with no advert becomes a REVIEW for a person, not another wait',
       pipeline.includes('| Beta | Growth Manager | London | route: review | fit: REVIEW (advert not read, nothing to judge)'));
     ok('the carried advert was sent to the judge', readIf(lane.calls).includes('PASSME CARRIED'));
-    ok('the run says the carry-over came first', out.includes("Fit carry-over: 2 rows left on an earlier run's budget or row ceiling, judged first"));
+    ok('the run says the carry-over came first', out.includes("Fit carry-over: 3 rows left on an earlier run's budget or row ceiling, judged first"));
     ok('and how each landed', out.includes("FIT CARRY | Voy | Founder's Associate - CEO Office | line 5 | PASS") && out.includes('FIT CARRY | Beta | Growth Manager | line 6 | REVIEW'));
     ok('TIER1 OPEN lists the founder\'s associate seat for the packs Builder',
       /^TIER1 OPEN: 1 /m.test(out) && /^TIER1 \| line 5 \| Voy \| Founder's Associate - CEO Office \| fit: PASS \| https:\/\/boards\.example\.com\/old\/1$/m.test(out));

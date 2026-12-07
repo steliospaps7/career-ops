@@ -207,6 +207,14 @@ export function isRoleTier1(title, fitReason = '') {
  */
 export const FIT_CEILING_REASON_RE = /time budget spent \(\d+ min per run\)|row ceiling reached \(\d+ per run\)/;
 
+/**
+ * Slots under the row ceiling only carried-over and role tier 1 rows may take:
+ * a tenth of the ceiling, rounded down (10 of the default 100).
+ */
+export function fitTier1Reserve(maxRows) {
+  return Math.floor(Math.max(0, Math.floor(Number(maxRows) || 0)) / 10);
+}
+
 /** Queue order: 0 a row carried over from a past run's ceiling, 1 role tier 1, 2 the rest. */
 export function fitQueuePriority(row) {
   if (row?.carryOver === true) return 0;
@@ -384,11 +392,18 @@ export function createFitGate({ settings, rules, rulesError = '', judge, canonic
     // A slot under the row ceiling is taken before waiting for the limiter, so
     // rows waiting in parallel cannot overshoot it, and given back if the row is
     // refused on the budget, so a budget refusal never reads as the row ceiling.
-    if (reserved >= settings.maxRows) {
+    //
+    // The last slots under the ceiling are held back for carried-over and role
+    // tier 1 rows (ticket 201): the ceiling is checked on arrival, so without
+    // the reserve a founder's associate seat found late in the sweep would be
+    // refused after the other rows took every slot.
+    const priority = fitQueuePriority(row);
+    const limit = priority <= 1 ? settings.maxRows : settings.maxRows - fitTier1Reserve(settings.maxRows);
+    if (reserved >= limit) {
       return record(row, review(`row ceiling reached (${settings.maxRows} per run)`, { ceiling: true }));
     }
     reserved++;
-    await acquire(fitQueuePriority(row));
+    await acquire(priority);
     try {
       if (firstCallAt == null) firstCallAt = now();
       // Built once, so the retry visibly asks the same question as the first call.

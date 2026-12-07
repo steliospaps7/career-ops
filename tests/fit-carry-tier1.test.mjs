@@ -1,5 +1,5 @@
 /**
- * tests/fit-carry-tier1.test.mjs — rows the gate never judged, and role tier 1
+ * tests/fit-carry-tier1.test.mjs: rows the gate never judged, and role tier 1
  * rows that never reached Stelios (ticket 201).
  *
  * On 7 December 2026 he found Voy's Founder's Associate - CEO Office himself.
@@ -28,6 +28,7 @@ import {
   createFitGate,
   isRoleTier1,
   fitQueuePriority,
+  fitTier1Reserve,
   collectFitCuts,
   FIT_GATE_CONCURRENCY,
 } from '../providers/_fit-gate.mjs';
@@ -44,15 +45,18 @@ import {
   collectTrackerDedupIndex,
   buildPostingAgeFilter,
   TIER1_POSTING_AGE_DAYS,
+  postingAgeFloorDays,
+  resolveEarlyStopMs,
+  formatTier1AgeKept,
 } from '../scan.mjs';
 import { pass, fail, rmSync } from './helpers.mjs';
 
-console.log('\nscan.mjs — carried-over fit rows and role tier 1 surfacing (ticket 201)');
+console.log('\nscan.mjs: carried-over fit rows and role tier 1 surfacing (ticket 201)');
 
 const ok = (label, cond) => (cond ? pass(label) : fail(label));
 const eq = (label, actual, expected) => (actual === expected
   ? pass(label)
-  : fail(`${label} — expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`));
+  : fail(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`));
 
 const BUDGET = 'REVIEW (time budget spent (30 min per run))';
 const ADVERT = 'You will work side by side with our Founder and the CEO Office on the hardest problems.';
@@ -132,26 +136,47 @@ const LINES = {
   tier1Reason: '- [ ] https://jobs.example.com/12 | NODI | Founding Operator (Business Operations Lead) | London | route: standard | fit: PASS (role tier 1: right hand to the two founders)',
   closedLive: '- [x] https://jobs.example.com/13 | Improbable | Founders Associate - Bolter | London | route: standard | fit: PASS | skipped (closed: checked live 11 October 2026 by ticket 27; ticked for Stelios, 2026-12-01)',
   oldRanking: '- [x] https://jobs.example.com/14 | Foundational | Founders Associate | London | route: standard | fit: PASS | skipped (outside the top ten: on-site; ranked for Stelios by ticket 41, 2026-10-20)',
+  trackedBudget: `- [ ] https://jobs.example.com/15 | Elyos AI | Founders Associate | London | jd: local:jds/e2.md | route: review | fit: ${BUDGET}`,
+  staleWord: '- [x] https://jobs.example.com/16 | Hozah | Chief of Staff | London | route: standard | fit: PASS | skipped (duplicate: the stale copy of line 1271, 2026-12-05)',
+  undated: '- [x] https://jobs.example.com/17 | Sevet Two | Founder\'s Associate | London | route: standard | fit: PASS | skipped (outside the top ten: no date written)',
+  stubBudget: `- [ ] https://jobs.example.com/18 | Stub Co | Growth Manager | London | jd: local:jds/stub.md | route: review | fit: ${BUDGET}`,
 };
 const queueText = `# Pipeline\n\n## Pending\n\n${Object.values(LINES).join('\n')}\n\n## Processed\n`;
+const TRACKER = '# Applications Tracker\n\n| # | Date | Company | Via | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|-----|------|-------|--------|-----|--------|-------|\n| 354 | 2026-10-11 | Elyos AI | - | Founders Associate | 3.2/5 | Evaluated | ❌ | - | 996 hours |\n';
+const TRACKER_INDEX = collectTrackerDedupIndex({ applicationsText: TRACKER, trackerPath: '/nonexistent/applications.md' });
+// Stored adverts: Voy's and the ceiling row's are read, the stub was never read.
+const STORED = { 'jds/voy-fa.md': 'read', 'jds/remote-cos.md': 'read', 'jds/stub.md': 'unreadable', 'jds/e2.md': 'read' };
+const carryOf = (text, extra = {}) => collectFitCarryOver(text, { storedStatus: (p) => STORED[p] ?? null, trackerIndex: TRACKER_INDEX, ...extra });
 
 {
   eq('the fit value is read with its nested brackets', extractFitValue(LINES.budget), BUDGET);
   eq('and a bare PASS', extractFitValue(LINES.pass), 'PASS');
-  const carry = collectFitCarryOver(queueText);
-  const companies = carry.map((c) => c.company);
-  eq('three open rows are carried: the budget, the ceiling, and the one with no advert', companies.join(','), 'Voy,Remote,Beta');
+  const carry = carryOf(queueText);
+  const companies = carry.entries.map((c) => c.company);
+  eq('role tier 1 rows first, then the rest in file order', companies.join(','), 'Voy,Remote,Beta,Stub Co');
   ok('a ticked row, a model REVIEW and a failed call are not carried', !companies.includes('Gamma') && !companies.includes('Delta') && !companies.includes('Simmer'));
-  const voy = carry[0];
-  ok('the carried job reads its stored advert and is marked carryOver',
-    voy.job.jdPath === 'jds/voy-fa.md' && voy.job.readStatus === null && voy.job.carryOver === true && voy.title === "Founder's Associate - CEO Office");
-  ok('a carried row with no advert goes to the gate as unread', carry[2].job.readStatus === 'unread');
+  const voy = carry.entries[0];
+  ok('a carried row with a read advert is judged on it, marked carryOver',
+    voy.job.jdPath === 'jds/voy-fa.md' && voy.job.readStatus === 'read' && voy.job.carryOver === true && voy.title === "Founder's Associate - CEO Office");
+  ok('a carried row with no advert goes to the gate as unread', carry.entries[2].job.readStatus === 'unread' && carry.entries[2].job.jdPath === '');
+  ok('an unread stub goes to the gate as unread, not judged on the stub (review fix 3)',
+    carry.entries[3].job.readStatus === 'unreadable' && carry.entries[3].job.jdPath === '');
   eq('the line number is kept for the summary', voy.lineNumber, 5);
+  ok('a row the tracker holds is a duplicate, never judged (review fix 9)',
+    carry.duplicates.length === 1 && carry.duplicates[0].entry.company === 'Elyos AI' && carry.duplicates[0].match.row === 354 && !companies.includes('Elyos AI'));
+  eq('nothing waits when the backlog is under the cap', carry.waiting, 0);
+
+  // Review fix 2: at most half the row ceiling is carried, role tier 1 first.
+  const backlog = Array.from({ length: 12 }, (_, i) => `- [ ] https://jobs.example.com/b${i} | Co ${i} | ${i === 9 ? 'Chief of Staff' : 'Growth Manager'} | London | route: review | fit: ${BUDGET}`);
+  const capped = carryOf(`## Pending\n\n${backlog.join('\n')}\n`, { maxRows: 8 });
+  eq('a backlog is cut to half the row ceiling', capped.entries.length, 4);
+  eq('the rest wait for a later run', capped.waiting, 8);
+  eq('the role tier 1 row goes first even from the back of the queue', capped.entries.map((e) => e.company).join(','), 'Co 9,Co 0,Co 1,Co 2');
 }
 
 // ── What a carried row becomes ───────────────────────────────────────
 {
-  const [voy] = collectFitCarryOver(queueText);
+  const [voy] = carryOf(queueText).entries;
   const waiting = applyFitCarryVerdict(voy, { verdict: 'REVIEW', reason: 'time budget spent (30 min per run)', ceiling: true });
   ok('the budget again: the line is left exactly as it was, still open', waiting.kind === 'waiting' && waiting.line === voy.line);
 
@@ -166,7 +191,7 @@ const queueText = `# Pipeline\n\n## Pending\n\n${Object.values(LINES).join('\n')
   ok('a SKIP kept in the Inbox stays open, routed review', held.kind === 'SKIP' && held.line.startsWith('- [ ]') && /route: review \| fit: SKIP \(needs a banking pedigree\)/.test(held.line));
 
   const cut = applyFitCarryVerdict(voy, { verdict: 'SKIP', reason: 'needs a banking pedigree', held: false }, { date: '2026-12-08' });
-  ok('a SKIP that leaves the Inbox is ticked in place with the gate\'s tail',
+  ok('a SKIP that leaves the Inbox comes back ticked, with the gate\'s tail, for Processed',
     cut.kind === 'skipped' && cut.line.startsWith('- [x] ') && cut.line.endsWith('| skipped (fit: needs a banking pedigree, 2026-12-08)'));
   const cuts = collectFitCuts(cut.line, { today: '2026-12-08' });
   ok('and the repeat check reads that tick as the gate\'s own cut', cuts.size === 1);
@@ -175,28 +200,35 @@ const queueText = `# Pipeline\n\n## Pending\n\n${Object.values(LINES).join('\n')
     { kind: 'PASS', company: 'Voy', title: "Founder's Associate - CEO Office", lineNumber: 509 },
     { kind: 'waiting', company: 'Beta', title: 'Growth Manager', lineNumber: 7 },
     { kind: 'skipped', company: 'Gamma', title: 'Ops', lineNumber: 9 },
+    { kind: 'duplicate', company: 'Elyos AI', title: 'Founders Associate', lineNumber: 21, row: 354 },
   ]);
-  ok('the carry-over summary counts each outcome', summary[0].includes('3 rows left on an earlier run') && summary[0].includes('PASS 1, SKIP 1 (ticked 1), REVIEW 0, still waiting 1'));
+  ok('the carry-over summary counts each outcome', summary[0].includes('4 rows left on an earlier run') && summary[0].includes('PASS 1, SKIP 1 (to Processed 1), REVIEW 0, still waiting 1, tracker duplicates 1'));
   ok('and names each row with its line', summary.includes("FIT CARRY | Voy | Founder's Associate - CEO Office | line 509 | PASS")
-    && summary.includes('FIT CARRY | Beta | Growth Manager | line 7 | still waiting on the budget'));
+    && summary.includes('FIT CARRY | Beta | Growth Manager | line 7 | still waiting on the budget')
+    && summary.includes('FIT CARRY | Elyos AI | Founders Associate | line 21 | duplicate of tracker row 354, moved to Processed'));
   eq('nothing carried, nothing printed', formatFitCarrySummary([]).length, 0);
 }
 
-// ── Lines are replaced under the lock, never guessed ────────────────
+// ── Lines are replaced or moved under the lock, never guessed ───────
 {
   const dir = mkdtempSync(join(tmpdir(), 'co-t201-'));
   try {
     const file = join(dir, 'pipeline.md');
     writeFileSync(file, queueText);
+    const moved = LINES.ceiling.replace('- [ ]', '- [x]') + ' | skipped (fit: a cut, 2026-12-08)';
     const result = await replacePipelineLines([
       { from: LINES.budget, to: LINES.budget.replace(BUDGET, 'PASS') },
       { from: 'a line somebody already changed', to: 'x' },
       { from: LINES.plain, to: LINES.plain },
+      { from: LINES.ceiling, processed: moved },
+      { from: 'another line somebody changed', processed: '- [x] never written' },
     ], { pipelinePath: file });
     const after = readFileSync(file, 'utf-8');
+    const [pending, processed] = after.split('## Processed');
     ok('the found line is replaced', after.includes(LINES.budget.replace(BUDGET, 'PASS')) && !after.includes(LINES.budget));
-    ok('a line that changed meanwhile is reported, not written', result.changed === 1 && result.missing.length === 1);
-    eq('nothing else moves', after.split('\n').length, queueText.split('\n').length);
+    ok('a SKIP leaves Pending and lands in Processed in the same write (review fix 5)', !pending.includes(LINES.ceiling) && processed.includes(moved));
+    ok('a line that changed meanwhile is reported, and its Processed line is not written',
+      result.changed === 1 && result.moved === 1 && result.missing.length === 2 && !after.includes('never written'));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -204,8 +236,7 @@ const queueText = `# Pipeline\n\n## Pending\n\n${Object.values(LINES).join('\n')
 
 // ── TIER1 OPEN ───────────────────────────────────────────────────────
 {
-  const tracker = '# Applications Tracker\n\n| # | Date | Company | Via | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|-----|------|-------|--------|-----|--------|-------|\n| 354 | 2026-10-11 | Elyos AI | — | Founders Associate | 3.2/5 | Evaluated | ❌ | — | 996 hours |\n';
-  const trackerIndex = collectTrackerDedupIndex({ applicationsText: tracker, trackerPath: '/nonexistent/applications.md' });
+  const trackerIndex = TRACKER_INDEX;
   const open = collectTier1Open(queueText, { trackerIndex });
   const names = open.map((r) => r.company);
   eq('open role tier 1 PASS and REVIEW rows are listed', names.join(','), 'Voy,Remote,Delta,Simmer,Sevet,NODI');
@@ -223,8 +254,10 @@ const queueText = `# Pipeline\n\n## Pending\n\n${Object.values(LINES).join('\n')
   ok('a ranking may not close a role tier 1 row', !tier1CloseAllowed('outside the top ten: x; ranked for Stelios by ticket 41, 2026-10-20'));
   ok('nor a stale cut, nor the budget', !tier1CloseAllowed('stale: first seen 2026-08-28') && !tier1CloseAllowed('time budget spent (30 min per run)'));
   ok('a live check, his word or a tracker row may', tier1CloseAllowed('closed: checked live 11 October 2026') && tier1CloseAllowed('no to the chief of staff seats, Stelios, 2026-11-23') && tier1CloseAllowed('duplicate: tracker row 327'));
+  ok('a reason that only mentions the word stale or top ten may (review fix 8)',
+    tier1CloseAllowed('duplicate: the stale copy of line 1271') && tier1CloseAllowed('he said it is not in his top ten companies'));
   const wrong = collectTier1WronglyClosed(queueText, { today: '2026-12-07' });
-  eq('a recent ranking tick is listed; a live-check tick and one older than 30 days are not', wrong.map((r) => r.company).join(','), 'Gamma');
+  eq('a recent ranking tick is listed; a live-check tick, an old one, an undated one and a word mention are not', wrong.map((r) => r.company).join(','), 'Gamma');
   const lines = formatTier1Summary([], wrong);
   ok('and printed under its own count', lines.includes('TIER1 CLOSED WRONGLY: 1   (ticked on a ranking, a top-ten cut, a stale cut or the budget; reopen unless the advert is closed)')
     && lines.some((l) => l.startsWith('TIER1 CLOSED | line 8 | Gamma | Founders Associate | outside the top ten')));
@@ -244,4 +277,38 @@ const queueText = `# Pipeline\n\n## Pending\n\n${Object.values(LINES).join('\n')
   ok('the tier 1 limit comes from the config when set', !buildPostingAgeFilter(21, NOW, { tier1MaxAgeDays: 90 })(murphy, "Founder's Associate"));
   ok('and is never shorter than the general limit', buildPostingAgeFilter(150, NOW, { tier1MaxAgeDays: 30 })(murphy, "Founder's Associate"));
   ok('with no general limit nothing is cut', buildPostingAgeFilter(undefined, NOW)(NOW - 9999 * DAY, 'Growth Manager'));
+
+  // Review fix 6: the early-stop hint reaches back as far as the filter keeps.
+  eq('the age floor is the tier 1 limit when it is longer', postingAgeFloorDays(21), TIER1_POSTING_AGE_DAYS);
+  eq('or the general limit when that is longer', postingAgeFloorDays(200, 90), 200);
+  eq('and no limit stays no limit', postingAgeFloorDays(undefined), undefined);
+  const after = '2026-01-01';
+  eq('so a provider pages back to 180 days, not 21', resolveEarlyStopMs(after, postingAgeFloorDays(21), NOW), NOW - TIER1_POSTING_AGE_DAYS * DAY);
+
+  // Review fix 7: only rows that reached the queue are listed.
+  const lines = formatTier1AgeKept([
+    { company: 'Murphy', title: "Founder's Associate", postedAt: murphy, tier1AgeKept: true },
+    { company: 'Fresh Co', title: 'Chief of Staff', postedAt: NOW - DAY },
+  ], 180);
+  ok('one count line and one line per queued row the tier 1 limit kept',
+    lines.length === 2 && lines[0].startsWith('Tier 1 age limit:      1 role tier 1 rows') && lines[1] === "AGE TIER1 | Murphy | Founder's Associate | posted 2026-08-09");
+  eq('nothing queued that way, nothing printed', formatTier1AgeKept([{ company: 'Fresh Co', title: 'Chief of Staff' }]).length, 0);
+}
+
+// ── Review fix 1: the row ceiling holds slots back for role tier 1 ───
+{
+  eq('a tenth of the ceiling is held back', fitTier1Reserve(100), 10);
+  eq('none under a ceiling of 10', fitTier1Reserve(2), 0);
+  let calls = 0;
+  const gate = createFitGate({
+    settings: { enabled: true, skip: true, model: 'm', effort: 'medium', maxRows: 20, budgetMs: 60_000, callTimeoutMs: 5_000, alwaysAllow: [] },
+    rules: { brief: 'b', criteria: 'c' },
+    judge: async () => { calls++; return { text: JSON.stringify({ verdict: 'PASS', reason: 'fine', excerpt: EXCERPT }), models: ['m'] }; },
+  });
+  const row = (title) => ({ company: 'Acme', title, advert: ADVERT, readStatus: 'read' });
+  const plain = [];
+  for (let i = 0; i < 19; i++) plain.push(await gate.assess(row(`Growth Manager ${i}`)));
+  ok('other rows stop two short of the ceiling of 20', plain.slice(0, 18).every((o) => o.verdict === 'PASS') && /row ceiling reached/.test(plain[18].reason));
+  const late = await gate.assess(row("Founder's Associate"));
+  ok('a role tier 1 row found after them is still judged', late.verdict === 'PASS' && calls === 19);
 }
