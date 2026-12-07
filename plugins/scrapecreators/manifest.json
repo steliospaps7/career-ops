@@ -1,0 +1,13 @@
+{
+  "id": "scrapecreators",
+  "name": "ScrapeCreators",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": "Keyed search: LinkedIn posts where founders and list accounts name roles and companies before any board shows them.",
+  "hooks": ["search"],
+  "requiredEnv": ["SCRAPECREATORS_API_KEY"],
+  "allowedHosts": ["api.scrapecreators.com"],
+  "skill": "skill.md",
+  "humanInTheLoop": true,
+  "homepage": "https://scrapecreators.com"
+}

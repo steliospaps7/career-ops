@@ -63,7 +63,8 @@ import * as yaml from 'js-yaml';
 import { makeHttpCtx } from './providers/_http.mjs';
 import { buildTrustValidator } from './providers/_trust-validator.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
-import { mergeProviderPlugins } from './plugins/_engine.mjs';
+import { mergeProviderPlugins, loadDotenvOnce } from './plugins/_engine.mjs';
+import { SOURCE_NAME as HIRING_POSTS_SOURCE, loadHiringPostsConfig, planHiringPosts, runHiringPosts } from './hiring-posts.mjs';
 import { classifyFetchError } from './verify-portals.mjs';
 import { fingerprintText, findCrossListings } from './fingerprint-core.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey } from './tracker-parse.mjs';
@@ -128,6 +129,13 @@ const PROFILE_PATH = process.env.CAREER_OPS_PROFILE || path.join(DATA_ROOT, 'con
 export const SCAN_HISTORY_PATH = process.env.CAREER_OPS_SCAN_HISTORY || path.join(DATA_ROOT, 'data/scan-history.tsv');
 export const TITLE_DROPS_PATH = process.env.CAREER_OPS_TITLE_DROPS || path.join(path.dirname(SCAN_HISTORY_PATH), 'title-drops.tsv');
 export const PIPELINE_PATH = process.env.CAREER_OPS_PIPELINE || path.join(DATA_ROOT, 'data/pipeline.md');
+// Ticket 196b: the hiring-post source. Its settings are system config (tracked);
+// its UK-day ledger and list-account state sit beside scan-history, so a test
+// that moves scan-history moves them too. CAREER_OPS_HIRING_POSTS_CONFIG is a
+// test seam, like CAREER_OPS_TIERS.
+const HIRING_POSTS_CONFIG_PATH = process.env.CAREER_OPS_HIRING_POSTS_CONFIG || path.join(CODE_ROOT, 'config/hiring-posts.yml');
+const HIRING_POSTS_LEDGER_PATH = path.join(path.dirname(SCAN_HISTORY_PATH), 'hiring-posts-ledger.tsv');
+const HIRING_POSTS_STATE_PATH = path.join(path.dirname(SCAN_HISTORY_PATH), 'list-accounts-state.json');
 
 // Where the read adverts are stored (ticket B1). Anchored like every other data
 // path; the apify plugin writes the same filename shape into the same folder,
@@ -5098,6 +5106,52 @@ async function main() {
   resolveEntries(companies);
   resolveEntries(boards, { isBoard: true });
 
+  // Ticket 196b: LinkedIn hiring posts through ScrapeCreators, on the first run
+  // of each UK day (and the list accounts on Mondays). Read like a job board:
+  // its rows meet every filter and the fit gate below. Its summary lines,
+  // including the WARNING when the key is missing, print with the run summary.
+  // Not read during title measurement or a single-company scan.
+  const hiringPostLines = [];
+  if (!measureTitle && !filterCompany) {
+    const hpCfg = loadHiringPostsConfig(HIRING_POSTS_CONFIG_PATH);
+    if (hpCfg) {
+      await loadDotenvOnce();
+      const hpKey = process.env.SCRAPECREATORS_API_KEY;
+      const hp = planHiringPosts({ cfg: hpCfg, key: hpKey, ledgerPath: HIRING_POSTS_LEDGER_PATH, dryRun });
+      hiringPostLines.push(...hp.lines);
+      if (hp.run) {
+        const known = buildCompanyCanonicalizer(config.company_aliases);
+        const knownNames = new Set(
+          [...companies, ...boards]
+            .filter(e => e && typeof e.name === 'string')
+            .map(e => known(e.name)),
+        );
+        const hpProvider = {
+          id: 'scrapecreators',
+          detect: () => null,
+          fetch: async () => {
+            const result = await runHiringPosts({
+              cfg: hpCfg,
+              key: hpKey,
+              plan: hp.plan,
+              ledgerPath: HIRING_POSTS_LEDGER_PATH,
+              statePath: HIRING_POSTS_STATE_PATH,
+              matchTitle: (text) => matchedTitleKeywords(text, config.title_filter),
+              isKnownCompany: (name) => knownNames.has(known(name)),
+              saveAdvert: (record) => saveAdvert(record, { jdsDir: JDS_DIR }),
+            });
+            hiringPostLines.push(...result.lines);
+            return result.jobs;
+          },
+        };
+        sourceLedger.register(HIRING_POSTS_SOURCE, { kind: 'board' });
+        sourceLedger.describe(HIRING_POSTS_SOURCE, { paid: true });
+        targets.push({ name: HIRING_POSTS_SOURCE, kind: 'aggregator', _provider: hpProvider, _isBoard: true });
+        boardCount++;
+      }
+    }
+  }
+
   const localParserCount = targets.filter(t => t._provider.id === 'local-parser').length;
   const companyCount = targets.length - boardCount;
   const parts = [`${companyCount} companies`];
@@ -5856,6 +5910,9 @@ async function main() {
     console.log(`Invalid (guarded):     ${invalidOffers.length} dropped`);
   }
   console.log(`New offers added:      ${verifiedOffers.length}`);
+  // Ticket 196b: the hiring-post source's own lines — calls, credits, drops,
+  // NEW COMPANY lines on Mondays, or the one WARNING when the key is missing.
+  for (const line of hiringPostLines) console.log(line);
 
   // Trust validation summary (only when trust_filter is configured)
   if (config.trust_filter && config.trust_filter.enabled !== false && verifiedOffers.length > 0) {
