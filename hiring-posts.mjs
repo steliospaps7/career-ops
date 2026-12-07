@@ -14,7 +14,7 @@
  *     when unset, never more than 25; longest
  *     unsearched first). A company an account names that portals.yml does not
  *     track goes into the run summary as a NEW COMPANY line, once. Nothing goes
- *     into the pipeline. An account with no new company in four weeks is dropped.
+ *     into the pipeline. An account with no new company in `weekly.drop_after_days` (28 when unset) is dropped.
  *
  * The UK day is kept in data/hiring-posts-ledger.tsv, one line per UK day,
  * claimed before the first call, so the 08:58 catch-up and the 09:00 run never
