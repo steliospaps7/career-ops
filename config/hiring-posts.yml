@@ -1,0 +1,96 @@
+# Hiring posts on LinkedIn, read through ScrapeCreators (ticket 196b, 7 December 2026).
+#
+# Read by hiring-posts.mjs on every scan; the source stays off until
+# SCRAPECREATORS_API_KEY is in .env (the scan prints one WARNING line instead).
+# The scan keeps a dated ledger in data/hiring-posts-ledger.tsv, one line per UK
+# day, so the calls run on the first run of each UK day only.
+
+# Daily: one LinkedIn post search (last week) per phrasing, first run of the UK day.
+daily:
+  max_calls: 6
+  date_posted: last-week
+  queries:
+    - "hiring founder's associate London"
+    - "hiring founder's associate remote UK"
+    - "hiring chief of staff London"
+    - "hiring growth marketing London"
+    - "hiring creative strategist London"
+    - "hiring business operations London"
+
+# Weekly, Mondays only: list accounts that post companies hiring in London, UK-remote,
+# EMEA-remote or remote worldwide. One search per account; at most 10 a week, so the
+# accounts take turns, the longest unsearched first. Only posts by the account
+# itself count (matched on `profile`, the part of its LinkedIn address after /in/ or
+# /company/). A company it names that portals.yml does not track goes into the run
+# summary as a NEW COMPANY line, once; nothing goes into the pipeline. An account
+# with no new company in four weeks is dropped (recorded in
+# data/list-accounts-state.json; the line here stays until someone deletes it).
+weekly:
+  max_calls: 10
+  date_posted: last-week
+  drop_after_days: 28
+  accounts:
+    - name: Grace Gong
+      profile: gracegong
+      query: "Grace Gong On My Radar hiring list"
+      why: "On My Radar, 30-odd hiring companies several times a week, with Europe/UK and remote editions"
+    - name: Benedikt Jaenecke
+      profile: benedikt-jaenecke-8aa464105
+      query: "Benedikt Jaenecke HatchWork Founder's Associate Chief of Staff list"
+      why: "HatchWork's fortnightly list of European founder's associate and chief of staff seats, London ones flagged"
+    - name: Foo Ming Li
+      profile: fooming
+      query: "Foo Ming Li London startup map hiring"
+      why: "London Startup Map: which London startups have open UK roles, by stage"
+    - name: Scott Amenta
+      profile: scott-amenta
+      query: "Scott Amenta Chief of Staff Network jobs"
+      why: "Founder of Operators (Chief of Staff Network, BizOps Network); London chapter and job board"
+    - name: Lily Hammond
+      profile: lily-hammond
+      query: "Lily Hammond Jumpstart London VC portfolio hiring"
+      why: "Jumpstart talent network; hires for about 35 London VCs' portfolio companies, founder's associate seats"
+    - name: Matthew Sarre
+      profile: matthew-sarre-46270479
+      query: "Matthew Sarre Jumpstart hiring"
+      why: "Jumpstart co-founder; posts London early-stage operator and marketing seats"
+    - name: Max Pavier
+      profile: maxpavier
+      query: "Max Pavier Phoenix Court portfolio hiring London"
+      why: "Phoenix Court / Solar VC; posts London portfolio roles (Fuse Energy, 50 roles incl. Founder's Associate)"
+    - name: Mathieu Pujol
+      profile: mathieupujol
+      query: "Mathieu Pujol startups raised this week"
+      why: "Weekly funded-startup roundup from London, with each company's hiring plans"
+    - name: Noon AI
+      profile: noonagents
+      query: "Noon AI best AI startups in London hiring"
+      why: "Lists London AI startups by open roles, with each one's talent lead"
+    - name: Evan Lee
+      profile: evanl2
+      query: "Evan Lee AI startups hiring list BizOps Chief of Staff"
+      why: "Monthly list of AI startups hiring BizOps, chief of staff and strategy generalists; mostly US, some remote"
+    - name: Laura's List (David Burke reposts)
+      profile: davidmartinburke
+      query: "Laura's List week hiring Chief of Staff"
+      why: "Weekly list of named roles with salary and location, chief of staff seats every week; mostly US"
+    - name: Kevin Fumai
+      profile: kevinfumai
+      query: "Kevin Fumai AIGovMas roles"
+      why: "Daily AI governance and policy roles list in December, London seats included"
+    - name: Sophie Rogers
+      profile: sophie-rogers7
+      query: "Sophie Rogers open job roles this week Nordics"
+      why: "Lovable's community lead; weekly Nordic list with remote growth and creative strategist seats (EMEA)"
+    - name: Tim He
+      profile: timhe2000
+      query: "Tim He companies that raised now hiring"
+      why: "Lists companies that just raised and are hiring; mostly US, some London (Legora)"
+    - name: Jasmine Anouna
+      profile: jasmineanouna
+      query: "Jasmine Anouna bloom newsletter roles remote"
+      why: "Weekly impact jobs list with remote Europe and UK seats"
+    - name: Katie Schwartz
+      profile: kirschkatie
+      query: "Katie Schwartz is hiring founding"
+      why: "Cosign; posts founding marketing and growth seats at startups; mostly US, remote ones included"

@@ -44,6 +44,19 @@ test("a REVIEW shows its reason and a PASS shows PASS", () => {
   assert.equal(fitCardLine(pass), "PASS");
 });
 
+test("a PASS that carries its role tier shows the tier on the card (196b)", () => {
+  const value = formatFitValue({ verdict: "PASS", reason: "role tier 2 creative strategist: an in-house seat at a DTC brand" });
+  assert.equal(value, "PASS (role tier 2 creative strategist: an in-house seat at a DTC brand)");
+  const job = parseInboxLine(`- [ ] https://jobs.example.com/5 | Acme | Creative Strategist | London | route: standard | fit: ${value}`);
+  assert.equal(job.fit, value);
+  assert.equal(fitCardLine(job), "PASS · role tier 2 creative strategist");
+  assert.equal(job.role, "Creative Strategist");
+  const tier1 = parseInboxLine("- [ ] https://jobs.example.com/6 | Acme | Founder's Associate | route: standard | fit: PASS (Role tier 1: right hand to a founder)");
+  assert.equal(fitCardLine(tier1), "PASS · role tier 1");
+  const plain = parseInboxLine("- [ ] https://jobs.example.com/8 | Acme | Analyst | route: standard | fit: PASS (tier 1, reopened on his word 23 September)");
+  assert.equal(fitCardLine(plain), "PASS");
+});
+
 test("a row the gate never judged shows nothing, and parses as before", () => {
   const job = parseInboxLine("- [ ] https://jobs.example.com/4 | Acme | Analyst | London | 50000-60000 GBP | posted: 2026-09-01 | route: standard");
   assert.equal(fitCardLine(job), null);
