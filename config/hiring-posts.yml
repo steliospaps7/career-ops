@@ -25,10 +25,16 @@ daily:
 # summary as a NEW COMPANY line, once; nothing goes into the pipeline. An account
 # with no new company in four weeks is dropped (recorded in
 # data/list-accounts-state.json; the line here stays until someone deletes it).
+#
+# Ticket 202 (7 December 2026): 36 accounts. So each is read at least every two weeks the cap
+# here is 18; hiring-posts.mjs still clips it to its HARD_WEEKLY_CAP of 10 until that constant is
+# raised in code (not done here: ticket 201 holds the code branch), so until then each account is
+# read about every 3.6 weeks. date_posted is last-month and drop_after_days 56 so a slower turn
+# neither misses an account's posts nor drops it after a single quiet read.
 weekly:
-  max_calls: 10
-  date_posted: last-week
-  drop_after_days: 28
+  max_calls: 18
+  date_posted: last-month
+  drop_after_days: 56
   accounts:
     - name: Grace Gong
       profile: gracegong
@@ -94,3 +100,84 @@ weekly:
       profile: kirschkatie
       query: "Katie Schwartz is hiring founding"
       why: "Cosign; posts founding marketing and growth seats at startups; mostly US, remote ones included"
+    # -- Added by ticket 202, 7 December 2026. Each posted a hiring list in the 30 days before. --
+    - name: Jordan Mazer
+      profile: jordanmazer
+      query: "Jordan Mazer remote-first companies hiring list"
+      why: "His lead. a16z speedrun talent network; frequent remote-first hiring lists (32 companies on 7 Dec); mostly US-remote"
+    - name: Jack & Jill
+      profile: jackandjillai
+      query: "Jack & Jill Hot Jobs London 50"
+      why: "His lead. Daily London 50 of the most-wanted London startup jobs; chief of staff seats at the top (Cleo, Plum, Airwallex)"
+    - name: Refery
+      profile: refery-io
+      query: "Refery hottest early-stage startups UK hiring raised funding"
+      why: "Weekly list of about 25 UK startups that just raised and are hiring (30 Nov, 7 Dec)"
+    - name: Rachel Macnaghten
+      profile: rachelmacnaghten
+      query: "Rachel Macnaghten hottest startup roles hiring in London"
+      why: "Northzone; '10 hottest startup roles hiring in London' with pay (28 Nov, Cleo Chief of Staff to the CEO)"
+    - name: Dennis Eriksson
+      profile: deriksson01
+      query: "Dennis Eriksson Northzone portfolio companies hiring"
+      why: "Northzone Talent Director, London; portfolio roundups by function (20 Nov, community and events)"
+    - name: Freddie Keitlinghaus
+      profile: friederike-helene-k
+      query: "Keitlinghaus Londonmaxxing roles London startups"
+      why: "White Star Capital; #Londonmaxxing weekly non-technical London roles incl. founder's associate (4 Nov), defence hiring list (16 Nov)"
+    - name: Andrew Tymovskyi
+      profile: andrew-tymovskyi
+      query: "Andrew Tymovskyi European AI startups raised hiring"
+      why: "Roosh Ventures; European AI startups that raised and are hiring, London ones flagged (1 Dec)"
+    - name: Matt Williams
+      profile: matt-williams-8b3a1336
+      query: "Matt Williams UK companies announced new funding this week"
+      why: "Wundertalent; weekly list of UK companies that just raised, with sites (20 Nov)"
+    - name: Jannis Hake
+      profile: jannis-hake-899abb215
+      query: "Jannis Hake Inside/VC startups I'd join open roles"
+      why: "Inside/VC; 'top UK startups I'd join right now' with open-role counts (20 Nov)"
+    - name: Inside/VC
+      profile: insidevc
+      query: "Inside/VC European startups raised new hires"
+      why: "Newsletter page; monthly European raises 'new money means new hires', UK ones first (2 Dec)"
+    - name: Grace Mortley
+      profile: gracemortley
+      query: "Grace Mortley Soapbox new roles job board startups"
+      why: "Soapbox; weekly new roles from the Top 100 British breakout startups (11 Nov post, 27 Nov newsletter)"
+    - name: Igor Konstantinov
+      profile: igor-konstantinov-38873011a
+      query: "Igor Konstantinov startups raised hiring right now Signed and Wired"
+      why: "Signed & Wired; European startups that raised and are hiring, ranked by open roles (23, 27, 30 Nov)"
+    - name: ContentCreators.com
+      profile: contentcreators-com
+      query: "ContentCreators.com new creator jobs in the UK"
+      why: "Daily UK creator, content and growth-marketing jobs, remote ones first (1 Dec); creative strategist tier"
+    - name: Miriam Mourad
+      profile: miriammourad-remotework
+      query: "Miriam Mourad remote-first companies hiring"
+      why: "Remote-first companies hiring, with a UK section (25 Nov)"
+    - name: Stephanie W. (Remote Impact Jobs)
+      profile: wieck
+      query: "remote jobs marketing communications open to people in Europe Remote Impact Jobs"
+      why: "Weekly remote marketing and comms roles open to Europe (24 Nov)"
+    - name: Fintech Fringe
+      profile: fintechfringe
+      query: "Fintech Fringe weekly roundup fintech jobs UK"
+      why: "Weekly UK fintech jobs roundup (16 Nov)"
+    - name: Growth Jobs
+      profile: growthjobs
+      query: "Growth Jobs is hiring growth marketer remote Europe"
+      why: "Growth marketing roles, remote Europe flagged (1 Dec)"
+    - name: Chris Long
+      profile: chris-long-0748ba9
+      query: "Chris Long chief of staff startup London"
+      why: "Agora Talent; recruits chief of staff and strategy seats at London VC-backed startups (10 Nov)"
+    - name: Nihir Vedd
+      profile: nvedd
+      query: "Nihir Vedd European startups raised now hiring"
+      why: "GrowthStage; lists European startups that just raised (15 Nov); engineering-led, names companies worth reading"
+    - name: Mathias Bosse
+      profile: mathiasbosse
+      query: "Mathias Bosse open roles across our portfolio"
+      why: "Prequel Ventures; portfolio roundups incl. founder's associate seats in Europe (20 Nov). Weakest of this batch"
