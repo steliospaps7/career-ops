@@ -41,6 +41,9 @@ import {
   emptyRouteTally,
   countRoute,
   extractFitSegment,
+  collectSeenUrls,
+  normalizeUrlForDedup,
+  pipelineLineIdentity,
   readPipelineAdverts,
   buildAdvertGate,
   buildCompanyCanonicalizer,
@@ -96,6 +99,32 @@ async function suite() {
     const noFit = formatPipelineOffer({ url: 'https://jobs.example.com/1', company: 'Acme', title: 'Product Manager', route: 'standard' });
     eq('an offer the gate never judged has no segment', noFit, '- [ ] https://jobs.example.com/1 | Acme | Product Manager | route: standard');
     eq('who a company sells to is the model\'s call, and a PASS stays a PASS', gate.tally.pass, 1);
+  }
+
+  // ── 196b: a PASS whose reason opens with the role tier keeps it ────
+  {
+    const tierAnswer = async () => ({
+      text: JSON.stringify({ verdict: 'PASS', reason: 'role tier 2 growth: an in-house growth seat at a founder-led brand', excerpt: 'You will own the discovery and delivery of the platform squad end to end.' }),
+      models: ['claude-opus-5'],
+    });
+    const gate = gateWith(tierAnswer);
+    const outcome = await gate.assess(row());
+    eq('a tiered PASS is still PASS', outcome.verdict, 'PASS');
+    const value = formatFitValue(outcome);
+    eq('its segment value carries the reason', value, 'PASS (role tier 2 growth: an in-house growth seat at a founder-led brand)');
+    const line = formatPipelineOffer({ url: 'https://jobs.example.com/7', company: 'Acme', title: 'Growth Marketing Manager', route: 'standard', fit: value });
+    eq('the queue line carries the tiered PASS', line, '- [ ] https://jobs.example.com/7 | Acme | Growth Marketing Manager | route: standard | fit: PASS (role tier 2 growth: an in-house growth seat at a founder-led brand)');
+    eq('and reads back as PASS', extractFitSegment(line), 'PASS');
+    eq('role tier 1 is kept too', formatFitValue({ verdict: 'PASS', reason: 'Role tier 1: right hand to the founder' }), 'PASS (Role tier 1: right hand to the founder)');
+    eq('a PASS with no role tier opening stays bare', formatFitValue({ verdict: 'PASS', reason: 'a good seat' }), 'PASS');
+    eq('a SKIP is unchanged', formatFitValue({ verdict: 'SKIP', reason: 'role tier 3: US only' }), 'SKIP (role tier 3: US only)');
+    // The duplicate check: a tiered PASS line is still seen by URL and by
+    // company and title on the next scan, so the row is not queued twice.
+    const seen = collectSeenUrls({ pipelineText: `## Pending\n${line}\n` });
+    ok('the duplicate check sees the tiered PASS line by URL', seen.seen.has(normalizeUrlForDedup('https://jobs.example.com/7')));
+    const identity = pipelineLineIdentity(line);
+    eq('its company reads back for the tracker dedup', identity?.company, 'Acme');
+    eq('its title reads back for the tracker dedup', identity?.title, 'Growth Marketing Manager');
   }
 
   // ── SKIP: leaves only with the switch on and no always_allow ───────

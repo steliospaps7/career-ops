@@ -148,8 +148,17 @@ export function parseFitAnswer(stdout, advert) {
  * (ticket D2b): `PASS`, or `SKIP (<reason>)` / `REVIEW (<reason>)` on one line.
  * The one definition; the dashboard's reader is tested against it.
  */
+// A reason that opens with the seat's role tier and a colon (`role tier 1:`,
+// `role tier 2 growth:`, ticket 192's brief) — the form a PASS keeps (196b).
+export const ROLE_TIER_RE = /^(role tier\b[^:]*):/i;
+
 export function formatFitValue(outcome) {
   if (!outcome) return '';
   const reason = String(outcome.reason ?? '').replace(/\s+/g, ' ').trim();
-  return outcome.verdict === 'PASS' ? 'PASS' : `${outcome.verdict} (${reason})`;
+  if (outcome.verdict === 'PASS') {
+    // A PASS keeps its reason only when the reason opens with the role tier,
+    // so the packs page can sort by tier; any other PASS stays bare.
+    return ROLE_TIER_RE.test(reason) ? `PASS (${reason})` : 'PASS';
+  }
+  return `${outcome.verdict} (${reason})`;
 }

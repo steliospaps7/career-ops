@@ -58,6 +58,7 @@ export function parseInboxLine(line) {
 }
 
 /** The one short line the inbox card shows for the fit judgement: `PASS`, or
+ *  `PASS · role tier 2 growth` when the PASS carries its role tier (196b), or
  *  `review: <reason>` for a SKIP or a REVIEW the gate kept in the queue. Null
  *  when the line carries no verdict, so a row the gate never judged looks as it
  *  always did. */
@@ -65,7 +66,10 @@ export function fitCardLine(job) {
   const fit = String(job?.fit ?? "").trim();
   const m = fit.match(/^(PASS|SKIP|REVIEW)\b\s*(?:\((.*)\))?\s*$/i);
   if (!m) return null;
-  if (m[1].toUpperCase() === "PASS") return "PASS";
+  if (m[1].toUpperCase() === "PASS") {
+    const tier = (m[2] || "").trim().match(/^(role tier\b[^:]*):/i);
+    return tier ? `PASS · ${tier[1].toLowerCase()}` : "PASS";
+  }
   const reason = (m[2] || "").trim();
   return reason ? `review: ${reason}` : "review";
 }
