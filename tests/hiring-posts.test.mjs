@@ -258,6 +258,96 @@ async function suite() {
       ok('no ledger line', !existsSync(join(dir, 'data', 'hiring-posts-ledger.tsv')));
       ok('the rest of the scan runs as before', /New offers added:\s+1/.test(stdout));
     }
+
+    // ── Review fixes (PR #42) ──────────────────────────────────────────
+    /** A scan lane: temp data root, a one-row local board, a portals file. */
+    const lane = (positives = ['Manager']) => {
+      const dir = tempDir();
+      mkdirSync(join(dir, 'data'), { recursive: true });
+      writeFileSync(join(dir, 'data', 'pipeline.md'), '# Pipeline\n\n## Pending\n\n## Processed\n');
+      writeFileSync(join(dir, 'data', 'applications.md'), '# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|------|-------|--------|-----|--------|-------|\n');
+      const portals = join(dir, 'portals.yml');
+      writeFileSync(portals, `title_filter:\n  positive:\n${positives.map(p => `    - "${p}"\n`).join('')}tracked_companies:\n  - name: Test Board\n    careers_url: https://boards.example.com/hp\n    parser:\n      command: node\n      script: tests/hiring-posts.test.mjs\n`);
+      const profile = join(dir, 'profile.yml');
+      writeFileSync(profile, 'candidate:\n  full_name: Test\n');
+      return { dir, portals, profile };
+    };
+    const scanEnv = (l, extra = {}) => {
+      const env = { ...process.env };
+      for (const name of ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_PORTALS', 'CAREER_OPS_PROFILE', 'CAREER_OPS_PIPELINE', 'CAREER_OPS_SCAN_HISTORY', 'CAREER_OPS_SCAN_SOURCES', 'CAREER_OPS_TRACKER', 'CAREER_OPS_TIERS', 'SCRAPECREATORS_API_KEY', 'CAREER_OPS_HIRING_POSTS_CONFIG']) delete env[name];
+      return Object.assign(env, {
+        CAREER_OPS_ROOT: l.dir, CAREER_OPS_PORTALS: l.portals, CAREER_OPS_PROFILE: l.profile,
+        CAREER_OPS_TIERS: join(l.dir, 'data', 'no-tiers.tsv'),
+        HIRING_POSTS_TEST_BOARD: JSON.stringify([{ title: 'Ops Manager', company: 'Board Co', url: 'https://boards.example.com/hp/1', location: 'London' }]),
+      }, extra);
+    };
+
+    // Fix 1: a broken settings file costs the source, not the scan.
+    {
+      const l = lane();
+      const badCfg = join(l.dir, 'hiring-posts.yml');
+      writeFileSync(badCfg, 'daily:\n  queries: [\n    - "unclosed\n');
+      const stdout = execFileSync(NODE, [join(ROOT, 'scan.mjs')], { cwd: l.dir, env: scanEnv(l, { CAREER_OPS_HIRING_POSTS_CONFIG: badCfg }), encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
+      eq('a typo in hiring-posts.yml prints one WARNING', stdout.split('\n').filter(x => x.startsWith('WARNING: hiring-posts.yml unreadable')).length, 1);
+      ok('and the scan carries on', /New offers added:\s+1/.test(stdout));
+    }
+
+    // Fix 2: every daily call threw and nothing was charged: the day is given back.
+    {
+      const dir = tempDir();
+      const ledgerPath = join(dir, 'hiring-posts-ledger.tsv');
+      const statePath = join(dir, 'list-accounts-state.json');
+      const plan = planHiringPosts({ cfg, key: KEY, ledgerPath, now: new Date('2026-12-08T08:58:00Z') });
+      const down = async () => { throw new Error('getaddrinfo ENOTFOUND api.scrapecreators.com'); };
+      const out = await runHiringPosts({ cfg, key: KEY, plan: plan.plan, ledgerPath, statePath, matchTitle, isKnownCompany: () => false, fetchImpl: down });
+      eq('six calls tried', out.lines.filter(x => x.startsWith('WARNING: hiring-post search failed')).length, 6);
+      ok('the UK day is not on the ledger', !readLedger(ledgerPath).has('2026-12-08'));
+      ok('the summary says the next run retries', out.lines.some(x => x.includes('left open, the next run retries')));
+      eq('so the 17:00 run tries again', planHiringPosts({ cfg, key: KEY, ledgerPath, now: new Date('2026-12-08T17:00:00Z') }).run, true);
+      // One call that worked keeps the day spent.
+      let n = 0;
+      const flaky = async (url, init) => (n++ === 0 ? fakeFetch({}, COS)(url, init) : down());
+      const plan2 = planHiringPosts({ cfg, key: KEY, ledgerPath, now: new Date('2026-12-08T17:00:00Z') });
+      await runHiringPosts({ cfg, key: KEY, plan: plan2.plan, ledgerPath, statePath, matchTitle, isKnownCompany: () => false, fetchImpl: flaky });
+      ok('one charged call keeps the day spent', readLedger(ledgerPath).has('2026-12-08'));
+    }
+
+    // Fix 3: a place name ends the title.
+    {
+      eq('"Chief of Staff London" is a Chief of Staff', findRole("We're hiring a Chief of Staff London based, to work with our CEO", matchTitle), 'Chief of Staff');
+      eq('"BizOps Lead" keeps its Lead', findRole("we're hiring a BizOps Lead Remote UK", matchTitle), 'BizOps Lead');
+    }
+
+    // Fix 4: a `|` never reaches a NEW COMPANY line.
+    {
+      eq('"Company: X | Y" gives X', listCompanies('Company: Reach AI | New York\nSalary: $140,000'), ['Reach AI']);
+      ok('no listed name carries a |', !listCompanies('Acme | Ltd - builds things\nCompany: Foo|Bar').some(n => n.includes('|')));
+    }
+
+    // Item 5: the scan with a key and a fake ScrapeCreators, end to end.
+    {
+      const l = lane(['Chief of Staff', 'BizOps']);
+      const cfgPath = join(l.dir, 'hiring-posts.yml');
+      writeFileSync(cfgPath, 'daily:\n  queries:\n    - "hiring chief of staff London"\nweekly:\n  accounts: []\n');
+      const calls = join(l.dir, 'sc-calls.txt');
+      const preload = new URL(`file://${join(ROOT, 'tests', 'fixtures', 'scrapecreators', 'fake-fetch.mjs')}`).href;
+      const stdout = execFileSync(NODE, ['--import', preload, join(ROOT, 'scan.mjs')], {
+        cwd: l.dir,
+        env: scanEnv(l, { CAREER_OPS_HIRING_POSTS_CONFIG: cfgPath, SCRAPECREATORS_API_KEY: KEY, SC_FAKE_FIXTURE: join(FIX, 'hiring-posts-chief-of-staff-london.json'), SC_FAKE_CALLS: calls }),
+        encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      eq('one ScrapeCreators call', readFileSync(calls, 'utf-8').trim().split('\n'), ['hiring chief of staff London']);
+      const pipeline = readFileSync(join(l.dir, 'data', 'pipeline.md'), 'utf-8');
+      const row = pipeline.split('\n').find(x => x.includes('scott-amenta_im-hiring-my-operating-partner'));
+      ok('a post row reaches pipeline.md', Boolean(row));
+      ok('with the post\'s company and role', Boolean(row) && row.includes('| Operators | BizOps Lead |'));
+      const jd = row && (row.match(/\| jd: local:(jds\/[^|]+?)\s*(?:\||$)/) || [])[1];
+      ok('and a jd: segment', Boolean(jd));
+      ok('naming the saved post text', Boolean(jd) && existsSync(join(l.dir, jd)) && readFileSync(join(l.dir, jd), 'utf-8').includes('3+ years in operations'));
+      ok('the summary logs the call and its credit', /ScrapeCreators:\s+1 call\(s\), 1 credit\(s\) charged/.test(stdout));
+      ok('and the key never appears in the output', !stdout.includes(KEY) && !pipeline.includes(KEY));
+      ok('the day is on the ledger', readLedger(join(l.dir, 'data', 'hiring-posts-ledger.tsv')).size === 1);
+    }
   } finally {
     for (const d of dirs) rmSync(d, { recursive: true, force: true });
   }

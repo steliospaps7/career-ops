@@ -125,6 +125,13 @@ const NOT_A_COMPANY = new Set([
   'october', 'november', 'december', 'apply', 'details', 'hiring', 'confidential', 'company', 'location', 'salary',
 ]);
 
+// Words that end a title's capitalised tail: places and work modes.
+const TITLE_STOP_WORDS = new Set([
+  'london', 'uk', 'united', 'england', 'britain', 'manchester', 'edinburgh', 'europe', 'emea', 'remote', 'hybrid',
+  'onsite', 'on-site', 'us', 'usa', 'new', 'san', 'paris', 'berlin', 'amsterdam', 'dublin', 'lisbon', 'worldwide',
+  'global', 'anywhere',
+]);
+
 const NAME = String.raw`([A-Z][\w&.'’+-]*(?:[ \t]+(?:[A-Z0-9][\w&.'’+-]*|&|of)){0,3})`;
 const COMPANY_PATTERNS = [
   new RegExp(String.raw`(?:\b[Aa]t|@|\b[Jj]oin(?:ing)?|\b(?:co-)?founded)[ \t]+` + NAME, 'g'),
@@ -132,7 +139,8 @@ const COMPANY_PATTERNS = [
 ];
 
 function cleanName(raw) {
-  let s = String(raw || '').replace(/[.,:;!?'’]+$/g, '').trim();
+  // No `|` ever reaches a name: it would split a `NEW COMPANY |` line.
+  let s = String(raw || '').replace(/\|/g, ' ').replace(/\s+/g, ' ').replace(/[.,:;!?'’]+$/g, '').trim();
   s = s.replace(/[ \t]+(?:&|of)$/i, '').trim();
   return s;
 }
@@ -187,7 +195,13 @@ export function findRole(text, matchTitle) {
       const after = hiringAt.filter(i => i <= m.index).map(i => m.index - i);
       const dist = after.length ? Math.min(...after) : Number.MAX_SAFE_INTEGER;
       // The capitalised words right after it belong to the title (case-sensitive).
-      const tail = text.slice(m.index + m[0].length).match(/^(?:[ \t]+[A-Z][\w&'’-]*){0,3}/)[0];
+      // A place name ends the title: "Chief of Staff London" is a Chief of Staff.
+      const tailWords = [];
+      for (const w of text.slice(m.index + m[0].length).match(/^(?:[ \t]+[A-Z][\w&'’-]*){0,3}/)[0].trim().split(/\s+/).filter(Boolean)) {
+        if (TITLE_STOP_WORDS.has(w.toLowerCase().replace(/['’]s$/, ''))) break;
+        tailWords.push(w);
+      }
+      const tail = tailWords.length ? ` ${tailWords.join(' ')}` : '';
       if (!best || dist < best.dist) best = { dist, role: `${m[0]}${tail}`.replace(/\s+/g, ' ').trim() };
     }
   }
@@ -224,7 +238,7 @@ export function listCompanies(text) {
   const lead = String.raw`^[\s\d.)•→*-]*(?:[\p{Extended_Pictographic}\p{Regional_Indicator}\uFE0F\u200D]+\s*)*`;
   const sep = new RegExp(lead + String.raw`([A-Z0-9][^\n:–—·(|]{0,40}?)\s+(?:-|–|—|·|:)\s+\S`, 'u');
   const paren = new RegExp(lead + String.raw`([A-Z0-9][^\n:–—·(|]{0,40}?)\s*\([^)\n]*\)\s*(?:👤|-|–|—|·|:)`, 'u');
-  const labelled = /^\s*Company:\s*(.+?)\s*$/;
+  const labelled = /^\s*Company:\s*([^|\n]+?)\s*(?:\||$)/;
   for (const line of String(text || '').split('\n')) {
     let name = null;
     const lm = line.match(labelled);
@@ -402,8 +416,13 @@ export async function runHiringPosts({
 
   record.charged = String(charged);
   record.remaining = remaining == null ? '' : String(remaining);
-  rows.set(plan.date, record);
+  // Every daily call threw and nothing was charged (the network was not up
+  // after the 08:58 wake, say): give the day back, so the next run retries.
+  const released = record.daily > 0 && failures.length === record.daily && charged === 0;
+  if (released) rows.delete(plan.date);
+  else rows.set(plan.date, record);
   writeLedger(ledgerPath, rows);
   lines.push(`ScrapeCreators:        ${record.daily + record.weekly} call(s), ${charged} credit(s) charged${remaining == null ? '' : `, ${remaining} left`}`);
+  if (released) lines.push(`WARNING: every hiring-post search failed and nothing was charged — UK ${plan.date} left open, the next run retries`);
   return { jobs, lines };
 }

@@ -5113,7 +5113,13 @@ async function main() {
   // Not read during title measurement or a single-company scan.
   const hiringPostLines = [];
   if (!measureTitle && !filterCompany) {
-    const hpCfg = loadHiringPostsConfig(HIRING_POSTS_CONFIG_PATH);
+    // A typo in the settings file costs this source, never the scan.
+    let hpCfg = null;
+    try {
+      hpCfg = loadHiringPostsConfig(HIRING_POSTS_CONFIG_PATH);
+    } catch (err) {
+      hiringPostLines.push(`WARNING: hiring-posts.yml unreadable — LinkedIn hiring posts and list accounts not read (${String(err?.message || err).split('\n')[0]})`);
+    }
     if (hpCfg) {
       await loadDotenvOnce();
       const hpKey = process.env.SCRAPECREATORS_API_KEY;
