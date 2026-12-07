@@ -104,7 +104,7 @@ Generate a 3-4 sentence email:
 3. **Sentence 3:** Soft ask + availability. Offer a specific time window ("this week" or "next Tuesday").
 4. **Sentence 4 (optional):** Brief mention of a relevant recent project or achievement.
 
-**Reciprocity:** end with one specific offer before the soft ask. See "Reciprocity: give before asking" below.
+**Reciprocity:** if `modes/_custom.md` exists, read its "Reciprocity: give before asking" section and apply it here (this mode does not load `_shared.md`, so read it directly).
 
 **Rules:**
 - Professional but warm, NOT desperate
@@ -132,7 +132,7 @@ Generate a 3-4 sentence email:
 Reuse the contacto framework: 3 sentences, 300 character max.
 - Hook specific to company → proof point → soft ask
 - Suggest the user run `/career-ops contacto {company}` to find the right person first
-- **Reciprocity:** the proof point leads into one specific offer; the soft ask comes after it. See "Reciprocity: give before asking" below.
+- **Reciprocity:** apply the `modes/_custom.md` "Reciprocity: give before asking" section, if present.
 
 ### Second Follow-up (followupCount == 1)
 
@@ -140,7 +140,7 @@ Shorter than first (2-3 sentences). Take a **new angle**:
 - Share a relevant insight, article, or project update
 - Don't repeat the first follow-up's content
 - Still reference the role specifically
-- **Reciprocity:** end with one specific offer, different from the first follow-up's. See "Reciprocity: give before asking" below.
+- **Reciprocity:** apply the `modes/_custom.md` "Reciprocity: give before asking" section, if present.
 
 ### Cold Application (followupCount >= 2)
 
@@ -149,16 +149,6 @@ Do NOT generate another follow-up. Instead suggest:
 > - Updating status to `Discarded` if the role seems filled
 > - Trying a different contact via `/career-ops contacto`
 > - Keeping in `Applied` status but deprioritizing"
-
-### Reciprocity: give before asking
-
-> **Why:** the user's request, 7 December 2026, after Tina Seelig on luck (a student did his homework, asked for 5 minutes, sent a thank-you, then offered a list of specific ways to help, and was hired): "tell me how we can apply in our job search process and messaging". **This is a test to Monday 21 December 2026**, when reply rates before and after are compared.
-
-Apply to every draft this mode generates:
-
-1. **Every follow-up ends with one specific offer, not only an ask.** Something the user could do or send for that person or team, tied to their advert, product, or a problem they named: a one-page plan, a short audit, a list of ideas. Write it as an offer of work the user would do, never as a claim. One offer per message; a soft ask for time may follow it.
-2. **After any call, reply, or favour: a thank-you the same day.** Name one thing they said, then add one to three specific offers. (Cadence table: Interview thank-you is same day.)
-3. **Give before asking.** Where the user has already helped this person (an introduction, a deal), the next message builds on that and never asks for a job outright. A job question comes last, after value, and only where the user has said they may ask.
 
 ### Company history context (optional)
 
@@ -248,6 +238,6 @@ After showing all drafts, summarize:
 |--------|----------------|------------|-------------|
 | Applied | 7 days after application | Every 7 days | 2 (then mark cold) |
 | Responded | 1 day (urgent reply) | Every 3 days | No limit |
-| Interview | Same day (thank-you) | Every 3 days | No limit |
+| Interview | 1 day after (thank-you) | Every 3 days | No limit |
 
 These defaults can be overridden via `node followup-cadence.mjs --applied-days N`.
