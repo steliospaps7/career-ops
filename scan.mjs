@@ -89,7 +89,7 @@ import {
 } from './providers/_role-route.mjs';
 import { extractExperienceClauses } from './providers/_experience-clause.mjs';
 import { wttjOfficeAddresses } from './providers/wttj.mjs';
-import { readFitGateSettings, buildFitGate, collectFitCuts, formatFitValue, formatFitSkipReason, formatFitSummary } from './providers/_fit-gate.mjs';
+import { readFitGateSettings, buildFitGate, collectFitCuts, formatFitValue, formatFitSkipReason, formatFitSummary, isRoleTier1, FIT_CEILING_REASON_RE } from './providers/_fit-gate.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { withPortalHealthLock } from './portal-health-lock.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -3389,6 +3389,9 @@ export async function assessFit(job, gate, companyName = '', { jdsDir = JDS_DIR 
     titleRoute: job.titleRoute || '',
     advert,
     readStatus: job.readStatus ?? null,
+    // A row an earlier run left on the budget or the row ceiling (ticket 201)
+    // is first in the gate's queue.
+    carryOver: job.carryOver === true,
   });
 }
 
@@ -3676,6 +3679,206 @@ export function formatRecheckSummary(counts) {
 export function markPipelineLineProcessed(line, reason) {
   const ticked = String(line).replace(/^(\s*- \[)[ ]?(\])/, '$1x$2');
   return reason ? `${ticked.replace(/\s+$/, '')} | ${reason}` : ticked;
+}
+
+// ── Rows the gate never judged, and role tier 1 rows (ticket 201) ───
+//
+// On 7 December 2026 Stelios found four founder's associate seats himself.
+// One of them, Voy's Founder's Associate - CEO Office, the scan had seen on 7
+// October and filed `fit: REVIEW (time budget spent (30 min per run))`; a
+// ranking ticked it two weeks later and nobody judged it again. So:
+//
+// - a row filed REVIEW on the budget or the row ceiling stays open and is
+//   judged first on the next run, before any new row, until a real verdict
+//   lands (collectFitCarryOver, applyFitCarryVerdict);
+// - the scan summary prints `TIER1 OPEN: N` and one line per open role tier 1
+//   PASS or REVIEW row not yet packed or in the tracker (collectTier1Open);
+// - a role tier 1 PASS or REVIEW row ticked on a ranking, a "top ten" cut, a
+//   stale cut or the budget is printed as `TIER1 CLOSED WRONGLY` until someone
+//   reopens it (collectTier1WronglyClosed). Only a live check showing the
+//   advert closed, Stelios's word, or a tracker row closes one.
+
+/** The `fit:` value on a queue line, e.g. `REVIEW (time budget spent (30 min per run))`, or ''. */
+export function extractFitValue(line) {
+  const m = String(line).match(/\|\s*fit:\s*([^|]*?)\s*(?=\||$)/);
+  return m ? m[1] : '';
+}
+
+/** A line's `| packed: …` segment: the packs Builder's mark that the seat reached a packs page. */
+const PACKED_SEGMENT_RE = /\|\s*packed:\s*\S/i;
+
+/** The `skipped (…)` reasons that may never close a role tier 1 PASS or REVIEW row. */
+export const TIER1_BAD_CLOSE_RE = /outside the top (?:ten|10)|\btop (?:ten|10)\b|ranked for stelios|\bstale\b|time budget spent|row ceiling reached/i;
+
+/** Whether a tick reason may close a role tier 1 PASS or REVIEW row. */
+export function tier1CloseAllowed(reason) {
+  return !TIER1_BAD_CLOSE_RE.test(String(reason ?? ''));
+}
+
+/**
+ * Open queue lines the gate filed on its time budget or row ceiling, in file
+ * order, each with what the gate needs to judge it now.
+ */
+export function collectFitCarryOver(pipelineText) {
+  const entries = [];
+  String(pipelineText ?? '').split('\n').forEach((line, index) => {
+    if (!/^- \[ \]\s/.test(line)) return;
+    const fit = extractFitValue(line);
+    if (!/^REVIEW\b/i.test(fit) || !FIT_CEILING_REASON_RE.test(fit)) return;
+    const identity = pipelineLineIdentity(line);
+    if (!identity || !identity.company || !identity.title) return;
+    const jdPath = extractJdSegment(line) || identity.localPath || '';
+    entries.push({
+      line,
+      lineNumber: index + 1,
+      company: identity.company,
+      title: identity.title,
+      location: identity.location,
+      url: identity.url,
+      note: identity.note,
+      job: {
+        company: identity.company,
+        title: identity.title,
+        location: identity.location,
+        description: '',
+        jdPath,
+        // No stored advert: the gate answers "advert not read", which is a
+        // REVIEW for a person, not another wait on the budget.
+        readStatus: jdPath ? null : 'unread',
+        carryOver: true,
+      },
+    });
+  });
+  return entries;
+}
+
+/**
+ * The line a carried-over row becomes once the gate has judged it.
+ *
+ * - The budget or the ceiling again: unchanged, still open, first next run.
+ * - SKIP that leaves the Inbox: ticked in place with the gate's usual
+ *   `skipped (fit: …, <date>)` tail, so the repeat check reads it.
+ * - Anything else: the new `fit:` value, and the route the sweep would give a
+ *   new row with that verdict (`routing` from routeDetail; kept when absent).
+ *
+ * @returns {{kind: 'waiting'|'skipped'|'PASS'|'SKIP'|'REVIEW', line: string}}
+ */
+export function applyFitCarryVerdict(entry, fit, { routing = null, date = localToday() } = {}) {
+  if (!fit || fit.ceiling) return { kind: 'waiting', line: entry.line };
+  const value = sanitizeMarkdownField(formatFitValue(fit));
+  let line = String(entry.line).replace(/(\|\s*fit:\s*)[^|]*?(\s*(?:\||$))/, (_, head, tail) => `${head}${value}${tail}`);
+  if (fit.verdict === 'SKIP' && !fit.held) {
+    return { kind: 'skipped', line: markPipelineLineProcessed(line, sanitizeMarkdownField(formatFitSkipReason(fit.reason, date))) };
+  }
+  if (routing) line = insertRouteSegment(line, holdRouteForFit(routing, fit.verdict).route);
+  return { kind: fit.verdict, line };
+}
+
+/**
+ * Replace whole lines of the queue under the pipeline lock: each `from` line
+ * found is swapped for its `to`. A line somebody changed in the meantime is not
+ * found and is left alone; its `from` comes back in `missing`.
+ *
+ * @param {Array<{from: string, to: string}>} replacements
+ * @returns {Promise<{changed: number, missing: string[]}>}
+ */
+export async function replacePipelineLines(replacements, { pipelinePath = PIPELINE_PATH } = {}) {
+  const result = { changed: 0, missing: [] };
+  const todo = (replacements || []).filter((r) => r && r.from !== r.to);
+  if (todo.length === 0 || !existsSync(pipelinePath)) return result;
+  await withPipelineLock(pipelinePath, async () => {
+    const lines = readFileSync(pipelinePath, 'utf-8').split('\n');
+    for (const { from, to } of todo) {
+      const at = lines.indexOf(from);
+      if (at === -1) {
+        result.missing.push(from);
+        continue;
+      }
+      lines[at] = to;
+      result.changed++;
+    }
+    if (result.changed > 0) atomicWriteFile(pipelinePath, lines.join('\n'));
+  });
+  return result;
+}
+
+/** The carry-over's summary lines. Nothing when there was nothing to carry. */
+export function formatFitCarrySummary(outcomes) {
+  if (!Array.isArray(outcomes) || outcomes.length === 0) return [];
+  const count = (kind) => outcomes.filter((o) => o.kind === kind).length;
+  const lines = [
+    `Fit carry-over:        ${outcomes.length} rows left on an earlier run's budget or row ceiling, judged first: PASS ${count('PASS')}, SKIP ${count('SKIP') + count('skipped')} (ticked ${count('skipped')}), REVIEW ${count('REVIEW')}, still waiting ${count('waiting')}`,
+  ];
+  for (const o of outcomes) {
+    const verdict = o.kind === 'waiting' ? 'still waiting on the budget' : o.kind === 'skipped' ? 'SKIP, ticked' : o.kind;
+    lines.push(`FIT CARRY | ${o.company || '?'} | ${o.title || '?'} | line ${o.lineNumber} | ${verdict}`);
+  }
+  return lines;
+}
+
+function tier1Row(line, index) {
+  const fit = extractFitValue(line);
+  const verdict = (fit.match(/^(PASS|SKIP|REVIEW)\b/i)?.[1] || '').toUpperCase();
+  if (verdict !== 'PASS' && verdict !== 'REVIEW') return null;
+  const identity = pipelineLineIdentity(line);
+  if (!identity || !identity.title) return null;
+  if (!isRoleTier1(identity.title, fit.replace(/^\w+\s*/, ''))) return null;
+  return { lineNumber: index + 1, company: identity.company, title: identity.title, url: identity.url, verdict, fit };
+}
+
+/**
+ * Open role tier 1 PASS and REVIEW rows that no packs page and no tracker row
+ * has taken yet. A packs page marks its seats with `| packed: <date> …`; a
+ * tracker row is found on the posting URL or on company and title.
+ */
+export function collectTier1Open(pipelineText, { trackerIndex = null, canonicalize = defaultCompanyNormalizer } = {}) {
+  const rows = [];
+  String(pipelineText ?? '').split('\n').forEach((line, index) => {
+    if (!/^- \[ \]\s/.test(line) || PACKED_SEGMENT_RE.test(line)) return;
+    const row = tier1Row(line, index);
+    if (!row) return;
+    if (matchTrackerDuplicate({ url: row.url, company: row.company, title: row.title }, trackerIndex, canonicalize)) return;
+    rows.push(row);
+  });
+  return rows;
+}
+
+/**
+ * Ticked role tier 1 PASS and REVIEW rows whose tick reason is a ranking, a
+ * "top ten" cut, a stale cut or the budget, dated within `windowDays` of
+ * `today` (a tick with no date is listed too).
+ */
+export function collectTier1WronglyClosed(pipelineText, { today = localToday(), windowDays = 30 } = {}) {
+  const rows = [];
+  const todayMs = Date.parse(`${today}T00:00:00Z`);
+  String(pipelineText ?? '').split('\n').forEach((line, index) => {
+    if (!/^- \[x\]\s/i.test(line)) return;
+    const reason = line.match(/\|\s*skipped \((.*)\)\s*$/)?.[1] || '';
+    if (!reason || tier1CloseAllowed(reason)) return;
+    const row = tier1Row(line, index);
+    if (!row) return;
+    const dates = reason.match(/\d{4}-\d{2}-\d{2}/g) || [];
+    const lastMs = dates.length > 0 ? Date.parse(`${dates[dates.length - 1]}T00:00:00Z`) : NaN;
+    if (Number.isFinite(lastMs) && Number.isFinite(todayMs) && todayMs - lastMs > windowDays * 86_400_000) return;
+    rows.push({ ...row, reason });
+  });
+  return rows;
+}
+
+/** The summary block the evening packs Builder and the run reader read. Always printed when the gate is on. */
+export function formatTier1Summary(open, wronglyClosed = []) {
+  const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+  const lines = [`TIER1 OPEN: ${open.length}   (role tier 1 PASS or REVIEW rows not yet packed or in the tracker)`];
+  for (const r of open) {
+    lines.push(`TIER1 | line ${r.lineNumber} | ${r.company || '?'} | ${r.title} | fit: ${cut(r.fit, 140)} | ${r.url || 'no URL'}`);
+  }
+  if (wronglyClosed.length > 0) {
+    lines.push(`TIER1 CLOSED WRONGLY: ${wronglyClosed.length}   (ticked on a ranking, a top-ten cut, a stale cut or the budget; reopen unless the advert is closed)`);
+    for (const r of wronglyClosed) {
+      lines.push(`TIER1 CLOSED | line ${r.lineNumber} | ${r.company || '?'} | ${r.title} | ${cut(r.reason, 140)}`);
+    }
+  }
+  return lines;
 }
 
 /**
@@ -5206,6 +5409,14 @@ async function main() {
   if (fitGate) {
     console.log(`Fit gate on: ${fitSettings.model}, effort ${fitSettings.effort}, SKIP switch ${fitSettings.skip ? 'on' : 'off'}, at most ${fitSettings.maxRows} rows and ${Math.round(fitSettings.budgetMs / 60_000)} min`);
   }
+  // Rows an earlier run filed REVIEW on its budget or row ceiling (ticket
+  // 201). Queued now, before the sweep adds a single new row, so they are
+  // judged first; their lines are rewritten after the sweep.
+  const fitCarry = fitGate ? collectFitCarryOver(readIfExists(PIPELINE_PATH)) : [];
+  const fitCarryJudged = fitCarry.map((entry) => assessFit(entry.job, fitGate).then((fit) => ({ entry, fit })));
+  if (fitCarry.length > 0) {
+    console.log(`Fit carry-over: ${fitCarry.length} rows left on an earlier run's budget or row ceiling, judged first`);
+  }
   let totalFilteredFit = 0;
   const fitSkippedOffers = [];
 
@@ -5735,6 +5946,24 @@ async function main() {
   // so this sees the same bytes a re-read would — minus the third full parse.
   const crossListings = findCrossListings(verifiedOffers, dedupSnapshot.fingerprintHistory);
 
+  // The carried-over rows' verdicts (ticket 201), written onto their own lines.
+  const fitCarryOutcomes = [];
+  if (fitCarryJudged.length > 0) {
+    const replacements = [];
+    for (const { entry, fit } of await Promise.all(fitCarryJudged)) {
+      const routing = routeDetail(entry.company, tiersTable, entry.note, entry.job.readStatus ?? 'read');
+      const applied = applyFitCarryVerdict(entry, fit, { routing, date });
+      fitCarryOutcomes.push({ kind: applied.kind, company: entry.company, title: entry.title, lineNumber: entry.lineNumber });
+      replacements.push({ from: entry.line, to: applied.line });
+    }
+    if (!dryRun) {
+      const written = await replacePipelineLines(replacements);
+      for (const from of written.missing) {
+        console.log(`WARNING: fit carry-over line changed during the run, left as it was: ${from.slice(0, 160)}`);
+      }
+    }
+  }
+
   // 6. Write results
   if (!dryRun && verifiedOffers.length > 0) {
     await appendToPipeline(verifiedOffers);
@@ -5868,6 +6097,16 @@ async function main() {
     // D2b). Nothing when the gate is off.
     if (fitGate) {
       for (const line of formatFitSummary(fitGate)) console.log(line);
+      for (const line of formatFitCarrySummary(fitCarryOutcomes)) console.log(line);
+      // Role tier 1 seats still waiting for Stelios (ticket 201), read from the
+      // queue as this run left it, so the evening packs Builder and the run
+      // reader cannot miss one.
+      const queueNow = readIfExists(PIPELINE_PATH);
+      const tier1Open = collectTier1Open(queueNow, {
+        trackerIndex: loadTrackerDedupIndex({ canonicalize: canonicalizeCompany }),
+        canonicalize: canonicalizeCompany,
+      });
+      for (const line of formatTier1Summary(tier1Open, collectTier1WronglyClosed(queueNow, { today: date }))) console.log(line);
     }
   }
   if (blacklist.size > 0) {

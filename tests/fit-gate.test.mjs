@@ -679,6 +679,33 @@ process.stdin.on('data', (d) => { input += d; }).on('end', () => {
     fail(`end-to-end scan with the SKIP switch off failed: ${err.message}`);
   }
 
+  // Ticket 201: a row an earlier run left on the budget is judged on this run,
+  // and the open role tier 1 rows are listed for the packs Builder.
+  try {
+    const carried = "- [ ] https://boards.example.com/old/1 | Voy | Founder's Associate - CEO Office | London | jd: local:jds/carried-voy.md | route: review | fit: REVIEW (time budget spent (30 min per run)) | note: local:jds/carried-voy.md";
+    const waitingNoAdvert = '- [ ] https://boards.example.com/old/2 | Beta | Growth Manager | London | route: review | fit: REVIEW (row ceiling reached (100 per run))';
+    const lane = makeLane(GATE_ON(true), {
+      board: BOARD.slice(0, 1),
+      pipeline: `# Pipeline\n\n## Pending\n\n${carried}\n${waitingNoAdvert}\n\n## Processed\n`,
+    });
+    writeFileSync(join(lane.dir, 'jds', 'carried-voy.md'), '---\nstatus: read\n---\n# Voy\n\nPASSME CARRIED. You will own the discovery and delivery of the squad.\n');
+    const out = scan(lane);
+    const pipeline = readIf(join(lane.dir, 'data', 'pipeline.md'));
+    ok('the carried budget REVIEW gets a real verdict on its own line, route restored',
+      pipeline.includes("- [ ] https://boards.example.com/old/1 | Voy | Founder's Associate - CEO Office | London | jd: local:jds/carried-voy.md | route: standard | fit: PASS | note: local:jds/carried-voy.md"));
+    ok('a carried row with no advert becomes a REVIEW for a person, not another wait',
+      pipeline.includes('| Beta | Growth Manager | London | route: review | fit: REVIEW (advert not read, nothing to judge)'));
+    ok('the carried advert was sent to the judge', readIf(lane.calls).includes('PASSME CARRIED'));
+    ok('the run says the carry-over came first', out.includes("Fit carry-over: 2 rows left on an earlier run's budget or row ceiling, judged first"));
+    ok('and how each landed', out.includes("FIT CARRY | Voy | Founder's Associate - CEO Office | line 5 | PASS") && out.includes('FIT CARRY | Beta | Growth Manager | line 6 | REVIEW'));
+    ok('TIER1 OPEN lists the founder\'s associate seat for the packs Builder',
+      /^TIER1 OPEN: 1 /m.test(out) && /^TIER1 \| line 5 \| Voy \| Founder's Associate - CEO Office \| fit: PASS \| https:\/\/boards\.example\.com\/old\/1$/m.test(out));
+    const again = scan(lane);
+    ok('a second run carries nothing and leaves the line alone', !again.includes('Fit carry-over') && readIf(join(lane.dir, 'data', 'pipeline.md')) === pipeline);
+  } catch (err) {
+    fail(`end-to-end carry-over scan failed: ${err.message}`);
+  }
+
   // A re-listed seat the gate cut yesterday (ticket 2g): filed, never judged.
   try {
     const now = new Date();
