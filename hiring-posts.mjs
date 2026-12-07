@@ -10,7 +10,8 @@
  *     post's own words, and the post text is saved under jds/ as its advert, so
  *     every later filter and the fit gate judge it like any other row. Every
  *     other post is dropped and counted.
- *  2. Mondays: one search per list account (at most 10 a week, longest
+ *  2. Mondays: one search per list account (`weekly.max_calls` a week, 10
+ *     when unset, never more than 25; longest
  *     unsearched first). A company an account names that portals.yml does not
  *     track goes into the run summary as a NEW COMPANY line, once. Nothing goes
  *     into the pipeline. An account with no new company in four weeks is dropped.
@@ -32,7 +33,11 @@ import { hasKey, searchLinkedInPosts, postText } from './plugins/scrapecreators/
 export const SOURCE_NAME = 'LinkedIn hiring posts';
 export const LEDGER_HEADER = 'uk_date\tdaily_calls\tweekly_calls\tcredits_charged\tcredits_remaining';
 const HARD_DAILY_CAP = 6;
-const HARD_WEEKLY_CAP = 10;
+// The weekly list-account calls: `weekly.max_calls` from the config, 10 when it
+// is unset, and never more than the ceiling. The ceiling was 10 and clipped the
+// config's 18 (PR #43) without a word (ticket 201).
+export const DEFAULT_WEEKLY_CALLS = 10;
+export const HARD_WEEKLY_CAP = 25;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 // ── The UK day ──────────────────────────────────────────────────────
@@ -72,7 +77,7 @@ export function loadHiringPostsConfig(filePath) {
       queries,
     },
     weekly: {
-      maxCalls: Math.min(HARD_WEEKLY_CAP, Number.isInteger(weekly.max_calls) ? weekly.max_calls : HARD_WEEKLY_CAP),
+      maxCalls: Math.min(HARD_WEEKLY_CAP, Number.isInteger(weekly.max_calls) && weekly.max_calls >= 0 ? weekly.max_calls : DEFAULT_WEEKLY_CALLS),
       datePosted: weekly.date_posted || 'last-week',
       dropAfterDays: Number.isInteger(weekly.drop_after_days) ? weekly.drop_after_days : 28,
       accounts,

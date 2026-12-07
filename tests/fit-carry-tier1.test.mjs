@@ -42,6 +42,8 @@ import {
   formatTier1Summary,
   tier1CloseAllowed,
   collectTrackerDedupIndex,
+  buildPostingAgeFilter,
+  TIER1_POSTING_AGE_DAYS,
 } from '../scan.mjs';
 import { pass, fail, rmSync } from './helpers.mjs';
 
@@ -226,4 +228,20 @@ const queueText = `# Pipeline\n\n## Pending\n\n${Object.values(LINES).join('\n')
   const lines = formatTier1Summary([], wrong);
   ok('and printed under its own count', lines.includes('TIER1 CLOSED WRONGLY: 1   (ticked on a ranking, a top-ten cut, a stale cut or the budget; reopen unless the advert is closed)')
     && lines.some((l) => l.startsWith('TIER1 CLOSED | line 8 | Gamma | Founders Associate | outside the top ten')));
+}
+
+// ── The posting-age cut spares a live role tier 1 seat ───────────────
+{
+  const DAY = 86_400_000;
+  const NOW = Date.parse('2026-12-07T09:00:00Z');
+  const murphy = Date.parse('2026-08-09T07:43:06Z'); // Murphy's London Founder's Associate, still open 7 Dec
+  const age = buildPostingAgeFilter(21, NOW);
+  ok('Murphy\'s Founder\'s Associate, 120 days old, passes the age cut', age(murphy, "Founder's Associate"));
+  ok('a chief of staff seat 170 days old passes', age(NOW - 170 * DAY, 'Chief of Staff'));
+  ok('a role tier 1 seat past the tier 1 limit is still cut', !age(NOW - (TIER1_POSTING_AGE_DAYS + 5) * DAY, "Founder's Associate"));
+  ok('any other title 120 days old is cut as before', !age(murphy, 'Growth Manager'));
+  ok('a call with no title behaves as before', !age(murphy) && age(NOW - 10 * DAY));
+  ok('the tier 1 limit comes from the config when set', !buildPostingAgeFilter(21, NOW, { tier1MaxAgeDays: 90 })(murphy, "Founder's Associate"));
+  ok('and is never shorter than the general limit', buildPostingAgeFilter(150, NOW, { tier1MaxAgeDays: 30 })(murphy, "Founder's Associate"));
+  ok('with no general limit nothing is cut', buildPostingAgeFilter(undefined, NOW)(NOW - 9999 * DAY, 'Growth Manager'));
 }

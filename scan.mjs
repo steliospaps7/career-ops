@@ -662,13 +662,25 @@ export function buildWttjAdvertCheck(locationFilter) {
 // the provider supplied a postedAt (epoch ms) AND it is older than N days.
 // Offers with no date always pass — same "don't penalize missing data"
 // convention as the location filter. `now` is injectable for deterministic tests.
-export function buildPostingAgeFilter(maxAgeDays, now = Date.now()) {
+//
+// Role tier 1 titles (ticket 201) get their own, longer limit: a founder's
+// associate seat stays open for months. Murphy's London Founder's Associate,
+// posted 9 August 2026 and still open on 7 December, was dropped by the 21-day
+// cut on every board that listed it. The board returned it on this run, so the
+// seat is live; only its age is in question. `tier1MaxAgeDays` falls back to
+// TIER1_POSTING_AGE_DAYS, and is never shorter than the general limit.
+export const TIER1_POSTING_AGE_DAYS = 180;
+
+export function buildPostingAgeFilter(maxAgeDays, now = Date.now(), { tier1MaxAgeDays = TIER1_POSTING_AGE_DAYS } = {}) {
   const max = Number(maxAgeDays);
   if (!Number.isInteger(max) || max <= 0) return () => true;
   const cutoff = now - max * 24 * 60 * 60 * 1000; // N days in ms, subtracted from now
-  return (postedAt) => {
+  const t1 = Number(tier1MaxAgeDays);
+  const tier1Cutoff = now - Math.max(max, Number.isInteger(t1) && t1 > 0 ? t1 : TIER1_POSTING_AGE_DAYS) * 24 * 60 * 60 * 1000;
+  return (postedAt, title = '') => {
     if (typeof postedAt !== 'number' || !Number.isFinite(postedAt)) return true;
-    return postedAt >= cutoff;
+    if (postedAt >= cutoff) return true;
+    return isRoleTier1(title) && postedAt >= tier1Cutoff;
   };
 }
 
@@ -5202,7 +5214,13 @@ async function main() {
 
   const locationFilter = buildLocationFilter(config.location_filter);
   const wttjAdvertCheck = buildWttjAdvertCheck(config.location_filter);
-  const postingAgeFilter = buildPostingAgeFilter(config.max_posting_age_days);
+  const postingAgeFilter = buildPostingAgeFilter(config.max_posting_age_days, Date.now(), {
+    tier1MaxAgeDays: config.max_posting_age_days_tier1 ?? TIER1_POSTING_AGE_DAYS,
+  });
+  const plainAgeFilter = buildPostingAgeFilter(config.max_posting_age_days);
+  // Role tier 1 rows the general age cut would have dropped, kept by the longer
+  // tier 1 limit (ticket 201): one summary line each, so the run reader sees them.
+  const tier1AgeKept = [];
   const postedDateFilter = buildPostedDateFilter(effectiveAfter, postedBefore);
 
   // Same bound the filter above uses, widened by max_posting_age_days when set.
@@ -5579,10 +5597,13 @@ async function main() {
           sourceLedger.drop(company.name, 'location');
           continue;
         }
-        if (!postingAgeFilter(job.postedAt)) {
+        if (!postingAgeFilter(job.postedAt, job.title)) {
           totalFilteredPostingAge++;
           sourceLedger.drop(company.name, 'age');
           continue;
+        }
+        if (!plainAgeFilter(job.postedAt)) {
+          tier1AgeKept.push({ company: job.company || company.name || '', title: job.title || '', postedAt: job.postedAt });
         }
         if (!postedDateFilter(job.postedAt)) {
           totalFilteredPostedDate++;
@@ -6039,6 +6060,12 @@ async function main() {
   }
   if (config.max_posting_age_days != null || totalFilteredPostingAge > 0) {
     console.log(`Filtered by age:       ${totalFilteredPostingAge} removed`);
+  }
+  if (tier1AgeKept.length > 0) {
+    console.log(`Tier 1 age limit:      ${tier1AgeKept.length} role tier 1 rows older than max_posting_age_days passed the age cut (limit ${config.max_posting_age_days_tier1 ?? TIER1_POSTING_AGE_DAYS} days)`);
+    for (const r of tier1AgeKept) {
+      console.log(`AGE TIER1 | ${r.company || '?'} | ${r.title || '?'} | posted ${new Date(r.postedAt).toISOString().slice(0, 10)}`);
+    }
   }
   // effectiveAfter, not postedAfter — --since sets a lower bound too, and a
   // scan that filtered by date should say so regardless of which flag set it.
