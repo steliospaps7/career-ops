@@ -104,6 +104,8 @@ Generate a 3-4 sentence email:
 3. **Sentence 3:** Soft ask + availability. Offer a specific time window ("this week" or "next Tuesday").
 4. **Sentence 4 (optional):** Brief mention of a relevant recent project or achievement.
 
+**Reciprocity:** if `modes/_custom.md` exists, read its "Reciprocity: give before asking" section and apply it here (this mode does not load `_shared.md`, so read it directly).
+
 **Rules:**
 - Professional but warm, NOT desperate
 - **NEVER** use "just checking in", "just following up", "touching base", or "circling back"
@@ -130,6 +132,7 @@ Generate a 3-4 sentence email:
 Reuse the contacto framework: 3 sentences, 300 character max.
 - Hook specific to company → proof point → soft ask
 - Suggest the user run `/career-ops contacto {company}` to find the right person first
+- **Reciprocity:** apply the `modes/_custom.md` "Reciprocity: give before asking" section, if present.
 
 ### Second Follow-up (followupCount == 1)
 
@@ -137,6 +140,7 @@ Shorter than first (2-3 sentences). Take a **new angle**:
 - Share a relevant insight, article, or project update
 - Don't repeat the first follow-up's content
 - Still reference the role specifically
+- **Reciprocity:** apply the `modes/_custom.md` "Reciprocity: give before asking" section, if present.
 
 ### Cold Application (followupCount >= 2)
 
