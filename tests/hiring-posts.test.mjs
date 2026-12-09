@@ -142,7 +142,7 @@ async function suite() {
       eq('six daily phrasings, each with a place', cfg.daily.queries.length, 6);
       ok('every phrasing names London or UK', cfg.daily.queries.every(q => /London|UK/.test(q)));
       eq('six calls a day at most', cfg.daily.maxCalls, 6);
-      eq('the config\'s 18 calls a week stand, not clipped to 10 (ticket 201)', cfg.weekly.maxCalls, 18);
+      eq('the config\'s 23 calls a week stand, not clipped to 10 (tickets 201, 244)', cfg.weekly.maxCalls, 23);
       const weeklyFrom = (line) => {
         const d = mkdtempSync(join(tmpdir(), 'co-hp-cap-'));
         const f = join(d, 'hiring-posts.yml');
