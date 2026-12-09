@@ -26,13 +26,13 @@ daily:
 # with no new company in four weeks is dropped (recorded in
 # data/list-accounts-state.json; the line here stays until someone deletes it).
 #
-# Ticket 202 (7 December 2026): 36 accounts. So each is read at least every two weeks the cap
-# here is 18; hiring-posts.mjs still clips it to its HARD_WEEKLY_CAP of 10 until that constant is
-# raised in code (not done here: ticket 201 holds the code branch), so until then each account is
-# read about every 3.6 weeks. date_posted is last-month and drop_after_days 56 so a slower turn
-# neither misses an account's posts nor drops it after a single quiet read.
+# Ticket 244 (9 December 2026): 45 accounts (36 from tickets 196b and 202, Andy Yeung and 8 more
+# from ticket 244). So each is read at least every two weeks the cap here is 23 (45 / 2, rounded
+# up); hiring-posts.mjs allows up to its HARD_WEEKLY_CAP of 25 (ticket 201). date_posted is
+# last-month and drop_after_days 56 so a two-week turn neither misses an account's posts nor
+# drops it after a single quiet read.
 weekly:
-  max_calls: 18
+  max_calls: 23
   date_posted: last-month
   drop_after_days: 56
   accounts:
@@ -181,3 +181,40 @@ weekly:
       profile: mathiasbosse
       query: "Mathias Bosse open roles across our portfolio"
       why: "Prequel Ventures; portfolio roundups incl. founder's associate seats in Europe (20 Nov). Weakest of this batch"
+    # -- Added by ticket 244, 9 December 2026. Each posted a hiring list in the 30 days before. --
+    - name: Andy Yeung
+      profile: andyeung
+      query: "Andrew Yeung AI startups hiring remote roles"
+      why: "His lead. Weekly list of about 20 funded AI startups hiring, careers links in the comments (7 and 8 Dec); mostly US, remote edition, some London seats"
+    - name: Ben Lang
+      profile: benmlang
+      query: "Ben Lang startups that raised actively hiring list"
+      why: "Weekly list of about 30 startups that just raised and are hiring, each with locations incl. London and remote (17 Nov)"
+    - name: Ivan Landabaso
+      profile: ivanlandabaso
+      query: "Ivan Landabaso European startups raised all likely hiring"
+      why: "Startup Riders; weekly European raises 'all likely hiring', UK ones flagged (23 Nov, 6 Dec)"
+    - name: Julia Nathalie König
+      profile: julia-nathalie-koenig
+      query: "Julia Nathalie König startups hiring in Europe"
+      why: "Counts YC startups hiring in Europe by country, UK first with 53 companies (7 Dec)"
+    - name: Fabrizio Villani
+      profile: fabriziovillani
+      query: "Fabrizio Villani European startups raised Series A hiring"
+      why: "Monthly list of European Series A raises that are scaling teams, UK among the top three (6 Dec)"
+    - name: We Are Founders
+      profile: wearefounders-uk
+      query: "We Are Founders early-stage startup roles this week"
+      why: "Page; five early-stage startup roles every Friday, London and remote, ops and sales included (4 Dec)"
+    - name: EarlyStageStartups.com
+      profile: earlystagestartups-com
+      query: "EarlyStageStartups.com new startup jobs in the UK"
+      why: "Page; daily list of new UK startup jobs split remote, hybrid and on-site (2 Dec)"
+    - name: Nico To Market
+      profile: nicolasfernandezlefollic
+      query: "best GTM roles open in Europe right now"
+      why: "Ten best GTM engineering and GTM ops roles in Europe, London and UK-remote ones (24 Nov). Growth-adjacent; weakest of this batch"
+    - name: Laura Little
+      profile: lauralittlenyc
+      query: "Laura's List week is live roles"
+      why: "Writes Laura's List herself (the David Burke entry reads only his reposts); weekly, chief of staff seats, mostly US with some London (9 Nov)"
